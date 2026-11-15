@@ -1,0 +1,151 @@
+
+import mongoose from "mongoose";
+
+const orderSchema = new mongoose.Schema(
+    {
+        orderNumber: {
+            type: String,
+            required: [true, "Order number is required"],
+            unique: true,
+            trim: true
+        },
+
+        userId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            required: true
+        },
+
+        accountOwnerUserId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            default: null,
+            index: true
+        },
+
+        businessId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Business",
+            default: null
+        },
+
+        productId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Product",
+            required: true
+        },
+
+        planId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Plan",
+            required: true
+        },
+
+        renewalOfOrderId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Order",
+            default: null
+        },
+
+        billingType: {
+            type: String,
+            enum: ["one_time", "recurring"],
+            required: true
+        },
+
+        quantity: {
+            type: Number,
+            default: 1,
+            min: 1
+        },
+
+        unitPrice: {
+            type: Number,
+            required: true,
+            min: 0
+        },
+
+        setupPrice: {
+            type: Number,
+            default: 0,
+            min: 0
+        },
+
+        recurringPrice: {
+            type: Number,
+            default: 0,
+            min: 0
+        },
+
+        taxAmount: {
+            type: Number,
+            default: 0,
+            min: 0
+        },
+
+        discountAmount: {
+            type: Number,
+            default: 0,
+            min: 0
+        },
+
+        totalAmount: {
+            type: Number,
+            required: true,
+            min: 0
+        },
+
+        currency: {
+            type: String,
+            default: "INR",
+            uppercase: true
+        },
+
+        orderStatus: {
+            type: String,
+            enum: ["pending", "confirmed", "processing", "completed", "cancelled"],
+            default: "pending"
+        },
+
+        paymentStatus: {
+            type: String,
+            enum: ["pending", "paid", "failed", "refunded", "partially_refunded"],
+            default: "pending"
+        },
+
+        shippingStatus: {
+            type: String,
+            enum: ["pending", "processing", "shipped", "delivered", "cancelled"],
+            default: "pending"
+        },
+
+        dashboardAccess: {
+            type: Boolean,
+            default: false
+        },
+
+        shippingAddressId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "ShippingAddress",
+            default: null
+        },
+
+        shippingSnapshot: {
+            fullName: { type: String, default: "" },
+            phone: { type: String, default: "" },
+            addressLine1: { type: String, default: "" },
+            addressLine2: { type: String, default: "" },
+            city: { type: String, default: "" },
+            state: { type: String, default: "" },
+            country: { type: String, default: "India" },
+            postalCode: { type: String, default: "" }
+        }
+    },
+    {
+        timestamps: true
+    }
+);
+
+const Order = mongoose.model("Order", orderSchema);
+
+export default Order;

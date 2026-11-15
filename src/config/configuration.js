@@ -18,5 +18,8 @@ export const configuration = Object.freeze({
     clientUrl: resolveEnv("CLIENT_URL"),
     jwtSecret: resolveEnv("JWT_SECRET"),
     jwtExpiresIn: Number(resolveEnv("JWT_EXPIRES_IN")),
-    cookieSecret: resolveEnv("COOKIE_SECRET")
+    cookieSecret: resolveEnv("COOKIE_SECRET"),
+    razorpayKeyId: resolveEnv("RAZORPAY_KEY_ID"),
+    razorpayKeySecret: resolveEnv("RAZORPAY_KEY_SECRET"),
+    razorpayWebhookSecret: resolveEnv("RAZORPAY_WEBHOOK_SECRET")
 })

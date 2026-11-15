@@ -9,12 +9,30 @@ import {
     deleteUser
 } from "../controllers/user.controller.js";
 
+import { authenticate } from "../middlewares/auth.middleware.js";
+import { authorizeAdmin } from "../middlewares/role.middleware.js";
+import { receiveProfilePhotoUpload } from "../middlewares/logoUpload.middleware.js";
+import { changeMyPassword, getMyProfile, updateMyProfile, uploadMyProfilePhoto } from "../controllers/profile.controller.js";
+import { getMyDashboards } from "../controllers/accountDashboard.controller.js";
+
 const router = Router();
 
-router.post("/", createUser);
-router.get("/", getUsers);
-router.get("/:id", getUserById);
-router.put("/:id", updateUser);
-router.delete("/:id", deleteUser);
+// Public route
+router.post("/signup", createUser);
+
+// Signed-in user's own account profile
+router.get("/profile", authenticate, getMyProfile);
+router.patch("/profile", authenticate, updateMyProfile);
+router.patch("/profile/password", authenticate, changeMyPassword);
+router.post("/profile/photo", authenticate, receiveProfilePhotoUpload, uploadMyProfilePhoto);
+router.get("/dashboards", authenticate, getMyDashboards);
+
+// Admin routes
+router.get("/get", authenticate, authorizeAdmin, getUsers);
+router.delete("/delete/:id", authenticate, authorizeAdmin, deleteUser);
+
+// Authenticated routes
+router.get("/get/:id", authenticate, getUserById);
+router.put("/update/:id", authenticate, updateUser);
 
 export default router;

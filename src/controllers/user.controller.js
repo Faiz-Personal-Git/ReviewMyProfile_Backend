@@ -1,4 +1,5 @@
 
+import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import User from "../models/user.model.js";
 
@@ -7,23 +8,23 @@ export const createUser = async (req, res, next) => {
     try {
         const { name, email, password } = req.body;
 
-        if (!name || !email || !password) {
+        if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim() || !password) {
             return res.status(400).json({
                 success: false,
                 message: "Name, email and password are required"
             });
         }
 
-        if (password.length < 8) {
+        if (typeof password !== "string" || password.length < 8) {
             return res.status(400).json({
                 success: false,
                 message: "Password must be at least 8 characters"
             });
         }
 
-        const existingUser = await User.findOne({
-            email: email.toLowerCase().trim()
-        });
+        const normalizedEmail = email.toLowerCase().trim();
+
+        const existingUser = await User.findOne({ email: normalizedEmail });
 
         if (existingUser) {
             return res.status(409).json({
@@ -35,8 +36,8 @@ export const createUser = async (req, res, next) => {
         const hashedPassword = await bcrypt.hash(password, 12);
 
         const user = await User.create({
-            name,
-            email,
+            name: name.trim(),
+            email: normalizedEmail,
             password: hashedPassword
         });
 
@@ -53,12 +54,18 @@ export const createUser = async (req, res, next) => {
         });
 
     } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: "Email already registered"
+            });
+        }
+
         next(error);
     }
 };
 
-
-// GET ALL USERS
+// GET ALL USERS (ADMIN ONLY)
 export const getUsers = async (req, res, next) => {
     try {
         const users = await User.find()
@@ -76,12 +83,26 @@ export const getUsers = async (req, res, next) => {
     }
 };
 
-
 // GET USER BY ID
 export const getUserById = async (req, res, next) => {
     try {
-        const user = await User.findById(req.params.id)
-            .select("-password");
+        const { id } = req.params;
+
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user ID"
+            });
+        }
+
+        if (req.user.role !== "admin" && req.user.id !== id) {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to access this user"
+            });
+        }
+
+        const user = await User.findById(id).select("-password");
 
         if (!user) {
             return res.status(404).json({
@@ -99,24 +120,35 @@ export const getUserById = async (req, res, next) => {
         next(error);
     }
 };
-
 
 // UPDATE USER
 export const updateUser = async (req, res, next) => {
     try {
+        const { id } = req.params;
         const { name, email } = req.body;
 
-        const user = await User.findByIdAndUpdate(
-            req.params.id,
-            {
-                ...(name !== undefined && { name }),
-                ...(email !== undefined && { email })
-            },
-            {
-                new: true,
-                runValidators: true
-            }
-        ).select("-password");
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user ID"
+            });
+        }
+
+        if (req.user.role !== "admin" && req.user.id !== id) {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to update this user"
+            });
+        }
+
+        if (name === undefined && email === undefined) {
+            return res.status(400).json({
+                success: false,
+                message: "At least one field is required for update"
+            });
+        }
+
+        const user = await User.findById(id);
 
         if (!user) {
             return res.status(404).json({
@@ -124,23 +156,90 @@ export const updateUser = async (req, res, next) => {
                 message: "User not found"
             });
         }
+
+        if (name !== undefined) {
+            if (typeof name !== "string" || !name.trim()) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Name cannot be empty"
+                });
+            }
+
+            user.name = name.trim();
+        }
+
+        if (email !== undefined) {
+            if (typeof email !== "string" || !email.trim()) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Valid email is required"
+                });
+            }
+
+            const normalizedEmail = email.toLowerCase().trim();
+
+            const existingUser = await User.findOne({
+                email: normalizedEmail,
+                _id: { $ne: id }
+            });
+
+            if (existingUser) {
+                return res.status(409).json({
+                    success: false,
+                    message: "Email already registered"
+                });
+            }
+
+            user.email = normalizedEmail;
+        }
+
+        await user.save();
 
         res.status(200).json({
             success: true,
             message: "User updated successfully",
-            data: user
+            data: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+                isActive: user.isActive,
+                updatedAt: user.updatedAt
+            }
         });
 
     } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: "Email already registered"
+            });
+        }
+
         next(error);
     }
 };
 
-
-// DELETE USER
+// SOFT DELETE USER (ADMIN ONLY)
 export const deleteUser = async (req, res, next) => {
     try {
-        const user = await User.findByIdAndDelete(req.params.id);
+        const { id } = req.params;
+
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user ID"
+            });
+        }
+
+        const user = await User.findByIdAndUpdate(
+            id,
+            { isActive: false },
+            {
+                new: true,
+                runValidators: true
+            }
+        );
 
         if (!user) {
             return res.status(404).json({
@@ -151,7 +250,7 @@ export const deleteUser = async (req, res, next) => {
 
         res.status(200).json({
             success: true,
-            message: "User deleted successfully"
+            message: "User deactivated successfully"
         });
 
     } catch (error) {

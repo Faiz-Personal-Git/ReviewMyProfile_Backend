@@ -17,6 +17,19 @@ const userSchema = new mongoose.Schema(
             trim: true
         },
 
+        phone: {
+            type: String,
+            trim: true,
+            default: "",
+            maxlength: 30
+        },
+
+        profilePhoto: {
+            type: String,
+            trim: true,
+            default: ""
+        },
+
         password: {
             type: String,
             required: [true, "Password is required"],
@@ -28,6 +41,20 @@ const userSchema = new mongoose.Schema(
             type: String,
             enum: ["user", "admin"],
             default: "user"
+        },
+
+        accountType: {
+            type: String,
+            enum: ["standard", "business_owner", "business_employee"],
+            default: "standard",
+            index: true
+        },
+
+        parentBusinessOwnerId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            default: null,
+            index: true
         },
 
         isActive: {

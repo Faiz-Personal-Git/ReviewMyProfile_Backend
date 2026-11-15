@@ -11,21 +11,20 @@ import mongoSanitize from "express-mongo-sanitize";
 import * as routes from "./routes/index.js";
 import { errorHandler, notFound } from "./middlewares/error.middleware.js";
 import { configuration } from "./config/configuration.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const app = express();
+const uploadRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../uploads");
 
-// ==========================================
+
 // TRUST PROXY
-// ==========================================
-
 if (configuration.node_env === "production") {
     app.set("trust proxy", 1);
 }
 
-// ==========================================
-// SECURITY MIDDLEWARE
-// ==========================================
 
+// SECURITY MIDDLEWARE
 app.use(helmet());
 
 app.use(cors({
@@ -35,17 +34,26 @@ app.use(cors({
     allowedHeaders: ["Content-Type", "Authorization"]
 }));
 
-// ==========================================
-// REQUEST PARSERS
-// ==========================================
 
-app.use(express.json({ limit: "10mb" }));
+// REQUEST PARSERS
+app.use(express.json({
+    limit: "10mb",
+    verify: (req, res, buffer) => {
+        if (req.originalUrl === "/api/v1/payments/razorpay/webhook") {
+            req.rawBody = Buffer.from(buffer);
+        }
+    }
+}));
 app.use(express.urlencoded({
     extended: true,
     limit: "10mb"
 }));
 
 app.use(cookieParser());
+app.use("/uploads", (req, res, next) => {
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+}, express.static(uploadRoot, { dotfiles: "deny", index: false, maxAge: "1d" }));
 
 // Express 5 compatibility for express-mongo-sanitize
 app.use((req, res, next) => {
@@ -59,30 +67,22 @@ app.use((req, res, next) => {
     next();
 });
 
-// ==========================================
-// DATA SANITIZATION
-// ==========================================
 
+// DATA SANITIZATION
 app.use(mongoSanitize());
 
-// ==========================================
-// COMPRESSION
-// ==========================================
 
+// COMPRESSION
 app.use(compression());
 
-// ==========================================
-// REQUEST LOGGER
-// ==========================================
 
+// REQUEST LOGGER
 if (configuration.node_env !== "test") {
     app.use(morgan("combined"));
 }
 
-// ==========================================
-// GLOBAL RATE LIMITER
-// ==========================================
 
+// GLOBAL RATE LIMITER
 const globalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 200,
@@ -96,10 +96,8 @@ const globalLimiter = rateLimit({
 
 app.use("/api", globalLimiter);
 
-// ==========================================
-// HEALTH CHECK
-// ==========================================
 
+// HEALTH CHECK
 app.get("/health", (req, res) => {
     res.status(200).json({
         success: true,
@@ -108,16 +106,22 @@ app.get("/health", (req, res) => {
     });
 });
 
-// ==========================================
+
 // API ROUTES
-// ==========================================
-
 app.use("/api/v1/users", routes.userRoutes);
+app.use("/api/v1/auth", routes.authRoutes);
+app.use("/api/v1/businesses", routes.businessRoutes);
+app.use("/api/v1/catalog", routes.catalogRoutes);
+app.use("/api/v1/payments", routes.paymentRoutes);
+app.use("/api/v1/google-review", routes.googleReviewDashboardRoutes);
+app.use("/api/v1/social-media", routes.socialMediaRoutes);
+app.use("/api/v1/safety-tags", routes.safetyTagRoutes);
+app.use("/api/v1/profile-cards", routes.digitalProfileRoutes);
+app.use("/api/v1/public", routes.publicReviewRoutes);
+app.use("/api/v1/admin/orders", routes.adminOrderRoutes);
 
-// ==========================================
+
 // ERROR HANDLING
-// ==========================================
-
 app.use(notFound);
 app.use(errorHandler);
 
