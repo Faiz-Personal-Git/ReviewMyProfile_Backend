@@ -7,6 +7,7 @@ import { getGoogleReviewInsights } from "../controllers/googleReviewInsights.con
 import { cancelGoogleReviewSubscription } from "../controllers/payment.controller.js";
 import {
     getGoogleReviewDashboard,
+    checkGoogleReviewSlugAvailability,
     placeGoogleReviewOrder,
     saveGoogleReviewSetup
 } from "../controllers/googleReviewDashboard.controller.js";
@@ -14,6 +15,7 @@ import {
 const router = Router();
 router.use(authenticate);
 router.get("/dashboard", getGoogleReviewDashboard);
+router.get("/slug-availability", checkGoogleReviewSlugAvailability);
 router.put("/setup", saveGoogleReviewSetup);
 router.post("/order", placeGoogleReviewOrder);
 router.post("/logo", receiveLogoUpload, uploadBusinessLogo);

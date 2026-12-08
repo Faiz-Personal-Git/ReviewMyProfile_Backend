@@ -2,16 +2,19 @@
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import User from "../models/user.model.js";
+import PurchaseIntent from "../models/purchaseIntent.model.js";
+import { createHash } from "node:crypto";
+import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 
 // CREATE USER
 export const createUser = async (req, res, next) => {
     try {
-        const { name, email, password } = req.body;
+        const { name, email, phone, password, purchaseToken } = req.body;
 
-        if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim() || !password) {
+        if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim() || typeof phone !== "string" || !phone.trim() || !password) {
             return res.status(400).json({
                 success: false,
-                message: "Name, email and password are required"
+                message: "Name, email, phone number and password are required"
             });
         }
 
@@ -23,8 +26,26 @@ export const createUser = async (req, res, next) => {
         }
 
         const normalizedEmail = email.toLowerCase().trim();
+        const normalizedPhone = normalizePhoneNumber(phone);
 
-        const existingUser = await User.findOne({ email: normalizedEmail });
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address." });
+        }
+        if (!/^\+?\d{7,15}$/.test(normalizedPhone)) {
+            return res.status(400).json({ success: false, message: "Enter a valid phone number with 7 to 15 digits." });
+        }
+
+        let purchaseIntent = null;
+        if (purchaseToken !== undefined) {
+            if (typeof purchaseToken !== "string" || purchaseToken.length < 32 || purchaseToken.length > 100) {
+                return res.status(400).json({ success: false, message: "Purchase session is invalid or expired." });
+            }
+            const tokenHash = createHash("sha256").update(purchaseToken).digest("hex");
+            purchaseIntent = await PurchaseIntent.findOne({ tokenHash, status: "pending", userId: null, expiresAt: { $gt: new Date() } }).select("_id");
+            if (!purchaseIntent) return res.status(404).json({ success: false, message: "Purchase session is invalid, expired, or already used." });
+        }
+
+        const existingUser = await User.findByEmail(normalizedEmail);
 
         if (existingUser) {
             return res.status(409).json({
@@ -33,13 +54,29 @@ export const createUser = async (req, res, next) => {
             });
         }
 
+        if (await User.existsByPhone(normalizedPhone)) {
+            return res.status(409).json({ success: false, message: "Phone number already registered" });
+        }
+
         const hashedPassword = await bcrypt.hash(password, 12);
 
         const user = await User.create({
             name: name.trim(),
             email: normalizedEmail,
+            phone: phone.trim(),
             password: hashedPassword
         });
+
+        if (purchaseIntent) {
+            const claimed = await PurchaseIntent.updateOne(
+                { _id: purchaseIntent._id, status: "pending", userId: null, expiresAt: { $gt: new Date() } },
+                { $set: { userId: user._id } }
+            );
+            if (claimed.modifiedCount !== 1) {
+                await User.deleteOne({ _id: user._id });
+                return res.status(409).json({ success: false, message: "This purchase session was claimed by another account. Start again from the package page." });
+            }
+        }
 
         res.status(201).json({
             success: true,
@@ -57,7 +94,7 @@ export const createUser = async (req, res, next) => {
         if (error.code === 11000) {
             return res.status(409).json({
                 success: false,
-                message: "Email already registered"
+                message: "Email or phone number already registered"
             });
         }
 
@@ -178,12 +215,9 @@ export const updateUser = async (req, res, next) => {
 
             const normalizedEmail = email.toLowerCase().trim();
 
-            const existingUser = await User.findOne({
-                email: normalizedEmail,
-                _id: { $ne: id }
-            });
+            const existingUser = await User.findByEmail(normalizedEmail);
 
-            if (existingUser) {
+            if (existingUser && String(existingUser._id) !== String(id)) {
                 return res.status(409).json({
                     success: false,
                     message: "Email already registered"
@@ -212,7 +246,7 @@ export const updateUser = async (req, res, next) => {
         if (error.code === 11000) {
             return res.status(409).json({
                 success: false,
-                message: "Email already registered"
+                message: "Email or phone number already registered"
             });
         }
 

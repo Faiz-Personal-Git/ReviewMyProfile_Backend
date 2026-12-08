@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { protectContactData } from "../utils/contactDataEncryption.js";
 
 const safetyTagSchema = new mongoose.Schema({
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -7,14 +8,18 @@ const safetyTagSchema = new mongoose.Schema({
     tagType: { type: String, required: true, enum: ["family", "pet", "vehicle", "luggage"] },
     tagCode: { type: String, required: true, unique: true, trim: true },
     publicCode: { type: String, required: true, unique: true, trim: true },
+    slug: { type: String, trim: true, lowercase: true, unique: true, sparse: true, match: /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/, maxlength: 50 },
     qrCodeUrl: { type: String, required: true, trim: true },
+    destinationUrl: { type: String, default: "", trim: true },
     profilePhoto: { type: String, default: "", trim: true },
+    theme: { type: String, enum: ["essential", "responder", "midnight"], default: "essential" },
+    themeColor: { type: String, enum: ["#16834a", "#a3423b", "#425f93", "#827b70"], default: "#16834a" },
     status: { type: String, enum: ["pending", "active", "inactive", "lost"], default: "pending" },
     fullName: { type: String, default: "", trim: true, maxlength: 120 },
     emergencyContactName: { type: String, default: "", trim: true, maxlength: 120 },
-    emergencyContactNumber: { type: String, default: "", trim: true, maxlength: 30 },
+    emergencyContactNumber: { type: String, default: "", trim: true, maxlength: 512 },
     secondaryEmergencyContactName: { type: String, default: "", trim: true, maxlength: 120 },
-    secondaryEmergencyContactNumber: { type: String, default: "", trim: true, maxlength: 30 },
+    secondaryEmergencyContactNumber: { type: String, default: "", trim: true, maxlength: 512 },
     bloodGroup: { type: String, default: "", trim: true, maxlength: 12 },
     medicalConditions: { type: String, default: "", trim: true, maxlength: 1000 },
     allergies: { type: String, default: "", trim: true, maxlength: 1000 },
@@ -26,8 +31,8 @@ const safetyTagSchema = new mongoose.Schema({
     ageOrDateOfBirth: { type: String, default: "", trim: true, maxlength: 40 },
     gender: { type: String, default: "", trim: true, maxlength: 40 },
     ownerName: { type: String, default: "", trim: true, maxlength: 120 },
-    ownerContactNumber: { type: String, default: "", trim: true, maxlength: 30 },
-    secondaryContactNumber: { type: String, default: "", trim: true, maxlength: 30 },
+    ownerContactNumber: { type: String, default: "", trim: true, maxlength: 512 },
+    secondaryContactNumber: { type: String, default: "", trim: true, maxlength: 512 },
     vaccinationInformation: { type: String, default: "", trim: true, maxlength: 1000 },
     vehicleType: { type: String, default: "", trim: true, maxlength: 80 },
     vehicleRegistrationNumber: { type: String, default: "", trim: true, maxlength: 30 },
@@ -35,8 +40,8 @@ const safetyTagSchema = new mongoose.Schema({
     vehicleModel: { type: String, default: "", trim: true, maxlength: 80 },
     vehicleColor: { type: String, default: "", trim: true, maxlength: 60 },
     preferredContactMethod: { type: String, default: "call", enum: ["call", "sms", "whatsapp", "email"] },
-    contactNumber: { type: String, default: "", trim: true, maxlength: 30 },
-    emailAddress: { type: String, default: "", trim: true, lowercase: true, maxlength: 254 },
+    contactNumber: { type: String, default: "", trim: true, maxlength: 512 },
+    emailAddress: { type: String, default: "", trim: true, lowercase: true, maxlength: 512 },
     luggageType: { type: String, default: "", trim: true, maxlength: 80 },
     luggageColor: { type: String, default: "", trim: true, maxlength: 60 },
     luggageBrand: { type: String, default: "", trim: true, maxlength: 80 },
@@ -46,6 +51,7 @@ const safetyTagSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 safetyTagSchema.index({ userId: 1, productSlug: 1, orderId: 1 }, { unique: true });
+protectContactData(safetyTagSchema);
 
 const SafetyTag = mongoose.model("SafetyTag", safetyTagSchema);
 export default SafetyTag;

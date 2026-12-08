@@ -3,6 +3,8 @@ import app from "./src/app.js";
 import connectDB from "./src/config/database.js";
 import { configuration } from "./src/config/configuration.js";
 import { startSubscriptionExpiryJob } from "./src/services/subscriptionExpiry.job.js";
+import { syncPhysicalCatalog } from "./src/services/physicalCatalog.service.js";
+import { assertContactDataEncryptionConfigured } from "./src/utils/contactDataEncryption.js";
 
 
 
@@ -10,7 +12,9 @@ const PORT = configuration.port || 5000;
 
 const startServer = async () => {
     try {
+        assertContactDataEncryptionConfigured();
         await connectDB();
+        await syncPhysicalCatalog();
         const stopSubscriptionExpiryJob = startSubscriptionExpiryJob();
 
         const server = app.listen(PORT, () => {

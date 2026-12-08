@@ -1,5 +1,6 @@
 
 import mongoose from "mongoose";
+import { protectContactData } from "../utils/contactDataEncryption.js";
 
 const shippingAddressSchema = new mongoose.Schema(
     {
@@ -19,6 +20,14 @@ const shippingAddressSchema = new mongoose.Schema(
             type: String,
             required: [true, "Phone number is required"],
             trim: true
+        },
+
+        email: {
+            type: String,
+            trim: true,
+            lowercase: true,
+            default: "",
+            maxlength: 512
         },
 
         alternatePhone: {
@@ -73,6 +82,8 @@ const shippingAddressSchema = new mongoose.Schema(
         timestamps: true
     }
 );
+
+protectContactData(shippingAddressSchema);
 
 const ShippingAddress = mongoose.model("ShippingAddress", shippingAddressSchema);
 

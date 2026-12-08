@@ -13,7 +13,7 @@ import DigitalProfileLead from "../models/digitalProfileLead.model.js";
 import DigitalProfileScan from "../models/digitalProfileScan.model.js";
 import Order from "../models/order.model.js";
 import Plan from "../models/plan.model.js";
-import Product from "../models/product.model.js";
+import Package from "../models/package.model.js";
 import Subscription from "../models/subscription.model.js";
 import User from "../models/user.model.js";
 import { configuration } from "../config/configuration.js";
@@ -24,17 +24,31 @@ const productKinds = {
     "professional-profile": "professional",
     "business-profile": "business"
 };
+const allowedThemes = {
+    "creator-profile": ["creator", "studio", "midnight", "clean"],
+    "professional-profile": ["professional", "clean", "midnight"],
+    "business-profile": ["business", "professional", "studio", "clean"]
+};
+const allowedProfileColors = ["#788879", "#ffffff", "#252b29", "#a3423b", "#32765a", "#425f93"];
 const profileFields = new Set([
     "displayName", "profilePhoto", "coverPhoto", "headline", "bio", "about", "contact", "contactEmail", "contactPhone", "website", "location",
     "socialLinks", "customLinks", "ctas", "gallery", "videos", "embeds", "files", "services", "faqs", "testimonials", "customFields", "products",
     "openingHours", "bookingUrl", "socialPosts", "emailSignature", "tagActions", "reviewCollectionEnabled", "reviewUrl", "leadCaptureEnabled", "language", "languages", "theme",
-    "slug", "experience", "education", "skills", "certifications", "resumeUrl", "portfolio", "niche", "audience", "collaborationEmail", "companyName",
-    "designation", "featuredContent", "vcardEnabled"
+    "slug", "themeColor", "experience", "education", "skills", "certifications", "resumeUrl", "resumeFileName", "portfolio", "niche", "audience", "collaborationEmail", "companyName",
+    "designation", "dateOfBirth", "gender", "medicalInfo", "featuredContent", "vcardEnabled", "creatorPlatform", "creatorHandle", "appleMusicUrl"
 ]);
 const companyFields = new Set([
-    "companyName", "logo", "coverImages", "about", "description", "services", "products", "gallery", "videos", "articles", "testimonials", "contact",
-    "location", "openingHours", "socialLinks", "customLinks", "ctas", "bookingUrl", "embeds", "faqs", "theme"
+    "companyName", "slug", "logo", "coverImages", "tagline", "about", "description", "services", "products", "gallery", "videos", "articles", "testimonials", "contact",
+    "location", "openingHours", "socialLinks", "customLinks", "ctas", "bookingUrl", "embeds", "faqs", "documents", "theme"
 ]);
+const businessUserFields = new Set(["displayName", "slug", "designation", "dateOfBirth", "gender", "contactEmail", "contactPhone", "profilePhoto", "bio", "medicalInfo", "experience", "education", "certifications"]);
+const businessDocumentTypes = new Set(["Company Profile / Brochure", "Pitch Deck / Investor Deck", "Product Catalog", "Portfolio", "Resume / CV (PDF)", "Client Testimonials", "Service Menu / Rate Card", "Awards & Recognition", "Work Samples / Case Studies", "Training Certificates", "Recommendation Letters", "GST Certificate", "ISO / Compliance Certificates", "User Manuals", "Others"]);
+const businessDocumentMimeByExtension = {
+    ".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".ppt": "application/vnd.ms-powerpoint", ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".xls": "application/vnd.ms-excel", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"
+};
+const businessDocumentDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../uploads/business-documents");
 const mediaDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../uploads/digital-profiles");
 
 function safeObject(input, allowed, maxLength = 180000) {
@@ -49,15 +63,42 @@ function safeObject(input, allowed, maxLength = 180000) {
 }
 
 function createSlug(value) {
-    const base = String(value || "profile").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 33) || "profile";
-    return `${base}-${randomBytes(3).toString("hex")}`;
+    return String(value || "profile").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || `business-${randomBytes(3).toString("hex")}`;
+}
+
+function profileSlugBase(value) {
+    const name = String(value || "profile").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim();
+    const parts = name.split(/[^a-z0-9]+/).filter(Boolean);
+    return (parts.length > 1 ? `${parts[0]}.${parts[parts.length - 1]}` : parts[0] || "profile").slice(0, 39);
+}
+
+async function uniqueProfileSlug(value, excludedId = null) {
+    const base = profileSlugBase(value);
+        const query = (slug) => ({ ...(excludedId ? { _id: { $ne: excludedId } } : {}), $or: [{ slug }, { previousSlugs: slug, productSlug: { $nin: ["creator-profile", "professional-profile"] } }] });
+    if (!(await DigitalProfile.exists(query(base)))) return base;
+    for (let suffix = 2; suffix < 10000; suffix += 1) {
+        const candidate = `${base.slice(0, 36)}-${suffix}`;
+        if (!(await DigitalProfile.exists(query(candidate)))) return candidate;
+    }
+    throw new Error("Could not generate an available profile URL.");
+}
+
+async function uniqueCompanySlug(value, excludedId = null) {
+    const base = createSlug(value);
+    const query = (slug) => ({ ...(excludedId ? { _id: { $ne: excludedId } } : {}), $or: [{ slug }, { previousSlugs: slug }] });
+    if (!(await CompanyProfile.exists(query(base)))) return base;
+    for (let suffix = 2; suffix < 10000; suffix += 1) {
+        const candidate = `${base.slice(0, 36)}-${suffix}`;
+        if (!(await CompanyProfile.exists(query(candidate)))) return candidate;
+    }
+    throw new Error("Could not generate an available business URL.");
 }
 
 async function ensureCompany(owner, order) {
     let company = await CompanyProfile.findOne({ ownerUserId: owner._id });
     if (!company) {
-        const companyName = `${owner.name || "My"} Company`;
-        company = await CompanyProfile.create({ ownerUserId: owner._id, ownerOrderId: order._id, companyName, slug: createSlug(companyName) });
+        const companyName = "My Company";
+        company = await CompanyProfile.create({ ownerUserId: owner._id, ownerOrderId: order._id, companyName, slug: await uniqueCompanySlug(companyName) });
     }
     return company;
 }
@@ -86,8 +127,15 @@ async function getOrCreateProfile(user, order, productSlug) {
     }
     let profile = await DigitalProfile.findOne({ userId: user._id, orderId: order._id, productSlug });
     if (!profile) {
-        profile = await DigitalProfile.create({ userId: user._id, orderId: order._id, productSlug, profileKind, companyId, slug: createSlug(user.name), theme: productSlug === "creator-profile" ? "creator" : "clean", data: { displayName: user.name || "", profilePhoto: user.profilePhoto || "", contactEmail: user.email || "", theme: productSlug === "creator-profile" ? "creator" : "clean", socialLinks: [], customLinks: [], ctas: [], gallery: [], videos: [], services: [], faqs: [], testimonials: [], products: [], openingHours: [], socialPosts: [], experience: [], education: [], skills: [], certifications: [], languages: ["en"] } });
+        const theme = productSlug === "creator-profile" ? "creator" : "clean";
+        profile = await DigitalProfile.create({ userId: user._id, orderId: order._id, productSlug, profileKind, companyId, slug: await uniqueProfileSlug(profileKind), theme, data: { displayName: "", profilePhoto: "", contactEmail: "", theme, socialLinks: [], customLinks: [], ctas: [], gallery: [], videos: [], services: [], faqs: [], testimonials: [], products: [], openingHours: [], socialPosts: [], experience: [], education: [], skills: [], certifications: [], languages: ["en"] } });
     }
+    const legacyData = profile.data || {};
+    let removedAccountDefaults = false;
+    for (const [field, accountValue] of [["displayName", user.name], ["profilePhoto", user.profilePhoto], ["contactEmail", user.email]]) {
+        if (accountValue && legacyData[field] === accountValue) { legacyData[field] = ""; removedAccountDefaults = true; }
+    }
+    if (removedAccountDefaults) { profile.data = legacyData; await profile.save(); }
     if (profile.companyId?.toString() !== companyId?.toString() && companyId) {
         profile.companyId = companyId;
         profile.profileKind = profileKind;
@@ -108,7 +156,7 @@ async function loadOwnedContext(req, res) {
         res.status(403).json({ success: false, message: "An active subscription for this profile is required." });
         return null;
     }
-    const user = await User.findById(req.user.id).select("name email phone profilePhoto accountType parentBusinessOwnerId");
+    const user = await User.findById(req.user.id).select("name email phone profilePhoto businessProfile accountType parentBusinessOwnerId");
     if (!user) {
         res.status(404).json({ success: false, message: "Account was not found." });
         return null;
@@ -127,13 +175,13 @@ export async function getDigitalProfileDashboard(req, res, next) {
         if (!context) return;
         const { order, user, profile, company, member } = context;
         const [product, subscription, plan, leads] = await Promise.all([
-            Product.findOne({ slug: context.productSlug }).select("name description"),
+            Package.findOne({ slug: context.productSlug }).select("name description"),
             Subscription.findOne({ orderId: order._id, $or: [{ userId: user._id }, { beneficiaryUserId: user._id }] }).sort({ createdAt: -1 }),
             Plan.findById(order.planId).select("recurringPrice billingInterval planName"),
-            DigitalProfileLead.find({ profileId: profile._id }).sort({ createdAt: -1 }).limit(10).select("name email message createdAt").lean()
+            DigitalProfileLead.find({ profileId: profile._id }).sort({ createdAt: -1 }).limit(10).select("name phone email message leadType createdAt")
         ]);
         const clientUrl = (configuration.clientUrl || "http://localhost:5173").split(",")[0].replace(/\/$/, "");
-        const profileUrl = `${clientUrl}/digital/${encodeURIComponent(profile.slug)}`;
+        const profileUrl = `${clientUrl}/${company && (profile.profileKind === "business" || profile.profileKind === "employee") ? `${encodeURIComponent(company.slug)}/` : ""}${encodeURIComponent(profile.slug)}`;
         const publicUrl = `${profileUrl}?source=qr`;
         const nfcUrl = `${profileUrl}?source=nfc`;
         const qrCodeImage = await QRCode.toDataURL(publicUrl, { errorCorrectionLevel: "H", margin: 2, width: 700 });
@@ -149,6 +197,36 @@ export async function getDigitalProfileDashboard(req, res, next) {
     } catch (error) { next(error); }
 }
 
+export async function checkDigitalProfileSlugAvailability(req, res, next) {
+    try {
+        const context = await loadOwnedContext(req, res);
+        if (!context) return;
+        const slug = String(req.query.slug || "").trim().toLowerCase();
+        if (slug.length < 3 || slug.length > 40 || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(slug)) {
+            return res.status(200).json({ success: true, data: { available: false, reason: "format" } });
+        }
+        if (["signin", "signup", "dashboard", "safety", "review", "profile", "digital", "payment", "admin", "products", "vehicle-profile", "car-sampark-tag"].includes(slug)) {
+            return res.status(200).json({ success: true, data: { available: false, reason: "reserved" } });
+        }
+        const conflictQuery = { _id: { $ne: context.profile._id }, $or: [{ slug }, { previousSlugs: slug, productSlug: { $nin: ["creator-profile", "professional-profile"] } }] };
+        const conflict = await DigitalProfile.exists(conflictQuery);
+        return res.status(200).json({ success: true, data: { available: !conflict, reason: conflict ? "taken" : "available", suggestion: conflict ? await uniqueProfileSlug(slug, context.profile._id) : "" } });
+    } catch (error) { next(error); }
+}
+
+export async function checkBusinessCompanySlugAvailability(req, res, next) {
+    try {
+        const context = await loadOwnedContext(req, res);
+        if (!context) return;
+        if (context.productSlug !== "business-profile" || context.user.accountType !== "business_owner" || !context.company) return res.status(403).json({ success: false, message: "Only the company owner can manage the business URL." });
+        const slug = String(req.query.slug || "").trim().toLowerCase();
+        if (slug.length < 3 || slug.length > 40 || !/^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$/.test(slug)) return res.status(200).json({ success: true, data: { available: false, reason: "format" } });
+        if (["signin", "signup", "dashboard", "safety", "review", "profile", "digital", "payment", "admin", "products"].includes(slug)) return res.status(200).json({ success: true, data: { available: false, reason: "reserved" } });
+        const conflict = await CompanyProfile.exists({ _id: { $ne: context.company._id }, $or: [{ slug }, { previousSlugs: slug }] });
+        return res.status(200).json({ success: true, data: { available: !conflict, reason: conflict ? "taken" : "available", suggestion: conflict ? await uniqueCompanySlug(slug, context.company._id) : "" } });
+    } catch (error) { next(error); }
+}
+
 export async function saveDigitalProfile(req, res, next) {
     try {
         const context = await loadOwnedContext(req, res);
@@ -158,24 +236,43 @@ export async function saveDigitalProfile(req, res, next) {
         for (const key of ["socialLinks", "customLinks", "ctas", "gallery", "videos", "embeds", "files", "services", "faqs", "testimonials", "customFields", "products", "openingHours", "socialPosts", "experience", "education", "skills", "certifications", "portfolio", "tagActions", "languages"]) {
             if (profileInput[key] !== undefined && !Array.isArray(profileInput[key])) return res.status(400).json({ success: false, message: `${key} must be a list. Check the JSON format before saving.` });
         }
+        if (context.productSlug === "business-profile") {
+            if (profileInput.contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(profileInput.contactEmail))) return res.status(400).json({ success: false, message: "Enter a valid public contact email." });
+            if (profileInput.dateOfBirth && Number.isNaN(Date.parse(profileInput.dateOfBirth))) return res.status(400).json({ success: false, message: "Enter a valid date of birth." });
+            if (profileInput.gender && !["Female", "Male", "Non-binary", "Prefer not to say"].includes(profileInput.gender)) return res.status(400).json({ success: false, message: "Choose a valid gender option." });
+            if (profileInput.medicalInfo && String(profileInput.medicalInfo).length > 5000) return res.status(400).json({ success: false, message: "Medical information must be 5,000 characters or fewer." });
+        }
         const submittedSlug = typeof profileInput.slug === "string" ? profileInput.slug.trim().toLowerCase() : "";
         let requestedSlug = submittedSlug || String(context.profile.slug || "").trim().toLowerCase();
-        const slugPattern = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
+        if (submittedSlug === String(context.profile.slug || "").toLowerCase() && profileInput.displayName && String(profileInput.displayName).trim() !== String(context.profile.data?.displayName || "").trim()) requestedSlug = await uniqueProfileSlug(profileInput.displayName, context.profile._id);
+        const slugPattern = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
         if (!slugPattern.test(requestedSlug) || requestedSlug.length > 40) {
-            if (!submittedSlug || submittedSlug === String(context.profile.slug || "").toLowerCase()) requestedSlug = createSlug(profileInput.displayName || context.user.name);
-            else return res.status(400).json({ success: false, message: "Profile link must be 3–40 characters, start and end with a letter or number, and contain only letters, numbers, and hyphens." });
+            if (!submittedSlug || submittedSlug === String(context.profile.slug || "").toLowerCase()) requestedSlug = await uniqueProfileSlug(profileInput.displayName || "", context.profile._id);
+            else return res.status(400).json({ success: false, message: "Profile link must be 3–40 characters, start and end with a letter or number, and contain only letters, numbers, dots, and hyphens." });
         }
         if (["signin", "signup", "dashboard", "safety", "review", "profile", "digital", "payment"].includes(requestedSlug)) return res.status(400).json({ success: false, message: "That profile link is reserved. Choose another slug." });
-        const duplicate = await DigitalProfile.exists({ slug: requestedSlug, _id: { $ne: context.profile._id } });
-        if (duplicate) return res.status(409).json({ success: false, message: "That profile link is already in use." });
+        const duplicate = await DigitalProfile.exists({ _id: { $ne: context.profile._id }, $or: [{ slug: requestedSlug }, { previousSlugs: requestedSlug, productSlug: { $nin: ["creator-profile", "professional-profile"] } }] });
+        if (duplicate) return res.status(409).json({ success: false, message: `That profile link is already in use. Try ${await uniqueProfileSlug(profileInput.displayName || requestedSlug, context.profile._id)}.` });
         const theme = String(profileInput.theme || context.profile.theme || "clean");
-        if (!["clean", "creator", "midnight", "studio", "professional", "business"].includes(theme)) return res.status(400).json({ success: false, message: "Choose one of the available profile themes." });
+        const legacyTheme = ["clean", "creator", "midnight", "studio", "professional", "business"].includes(theme) && theme === context.profile.theme;
+        if (!allowedThemes[context.productSlug].includes(theme) && !legacyTheme) return res.status(400).json({ success: false, message: "Choose a template available for this profile package." });
+        const themeColor = String(profileInput.themeColor || "#788879").toLowerCase();
+        if (!allowedProfileColors.includes(themeColor)) return res.status(400).json({ success: false, message: "Choose one of the available profile colors." });
         profileInput.slug = requestedSlug;
         profileInput.theme = theme;
+        profileInput.themeColor = themeColor;
+        if (!String(profileInput.displayName || "").trim()) return res.status(400).json({ success: false, message: "Add a display name to your package profile before saving." });
+        if (["creator-profile", "professional-profile"].includes(context.productSlug)) context.profile.previousSlugs = [];
+        else {
+            if (context.profile.slug !== requestedSlug && !context.profile.previousSlugs.includes(context.profile.slug)) context.profile.previousSlugs.push(context.profile.slug);
+            context.profile.previousSlugs = context.profile.previousSlugs.slice(-20);
+        }
         context.profile.slug = requestedSlug;
         context.profile.theme = theme;
         context.profile.language = String(profileInput.language || context.profile.language || "en").slice(0, 12);
-        context.profile.data = profileInput;
+        const storedProfileData = { ...profileInput };
+        if (context.productSlug === "business-profile") for (const key of businessUserFields) delete storedProfileData[key];
+        context.profile.data = storedProfileData;
         if (String(profileInput.displayName || profileInput.companyName || context.user.name || "").trim()) context.profile.status = "active";
         await context.profile.save();
 
@@ -183,10 +280,28 @@ export async function saveDigitalProfile(req, res, next) {
         const companyInput = safeObject(req.body?.company, companyFields);
         if (companyInput && Object.keys(companyInput).length && context.user.accountType === "business_owner" && context.productSlug === "business-profile") {
             if (companyInput.companyName !== undefined && !String(companyInput.companyName).trim()) return res.status(400).json({ success: false, message: "Company name cannot be empty." });
-            for (const key of ["coverImages", "services", "products", "gallery", "videos", "articles", "testimonials", "openingHours", "socialLinks", "customLinks", "ctas", "embeds", "faqs"]) if (companyInput[key] !== undefined && !Array.isArray(companyInput[key])) return res.status(400).json({ success: false, message: `${key} must be a JSON list.` });
+            const submittedCompanySlug = typeof companyInput.slug === "string" ? companyInput.slug.trim().toLowerCase() : "";
+            let requestedCompanySlug = submittedCompanySlug || company.slug;
+            if (companyInput.companyName && submittedCompanySlug === company.slug && String(companyInput.companyName).trim() !== company.companyName) requestedCompanySlug = await uniqueCompanySlug(companyInput.companyName, company._id);
+            if (!/^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$/.test(requestedCompanySlug) || requestedCompanySlug.length > 40) return res.status(400).json({ success: false, message: "Business URL must be 3–40 characters using lowercase letters, numbers, and hyphens." });
+            if (["signin", "signup", "dashboard", "safety", "review", "profile", "digital", "payment", "admin", "products", "vehicle-profile", "car-sampark-tag"].includes(requestedCompanySlug)) return res.status(400).json({ success: false, message: "That business URL is reserved. Choose another slug." });
+            if (await CompanyProfile.exists({ _id: { $ne: company._id }, $or: [{ slug: requestedCompanySlug }, { previousSlugs: requestedCompanySlug }] })) return res.status(409).json({ success: false, message: `That business URL is in use. Try ${await uniqueCompanySlug(companyInput.companyName || requestedCompanySlug, company._id)}.` });
+            companyInput.slug = requestedCompanySlug;
+            for (const key of ["coverImages", "services", "products", "gallery", "videos", "articles", "testimonials", "openingHours", "socialLinks", "customLinks", "ctas", "embeds", "faqs", "documents"]) if (companyInput[key] !== undefined && !Array.isArray(companyInput[key])) return res.status(400).json({ success: false, message: `${key} must be a list.` });
             for (const key of ["contact", "location"]) if (companyInput[key] !== undefined && (!companyInput[key] || typeof companyInput[key] !== "object" || Array.isArray(companyInput[key]))) return res.status(400).json({ success: false, message: `${key} must be a JSON object.` });
+            if (company.slug !== requestedCompanySlug && !company.previousSlugs.includes(company.slug)) company.previousSlugs.push(company.slug);
+            company.previousSlugs = company.previousSlugs.slice(-20);
             Object.assign(company, companyInput);
             await company.save();
+        }
+        if (context.productSlug === "business-profile") {
+            const personalProfile = {};
+            for (const key of businessUserFields) if (profileInput[key] !== undefined) personalProfile[key] = profileInput[key];
+            if (Object.keys(personalProfile).length) {
+                context.user.businessProfile = { ...(context.user.businessProfile || {}), ...personalProfile };
+                await context.user.save();
+            }
+            if (context.profile.profileKind === "employee") await BusinessTeamMember.updateOne({ employeeUserId: context.user._id, companyId: context.profile.companyId }, { $set: { designation: String(profileInput.designation || "").trim().slice(0, 120) } });
         }
         return res.status(200).json({ success: true, message: "Profile saved.", data: { profile: context.profile, company } });
     } catch (error) {
@@ -210,6 +325,58 @@ export async function uploadDigitalProfileMedia(req, res, next) {
     } catch (error) {
         if (writtenPath) await unlink(writtenPath).catch(() => {});
         if (/unsupported image format|Input buffer contains|pixel limit/i.test(error.message || "")) { error.statusCode = 400; error.message = "This image could not be processed. Choose a valid JPG, PNG, or WebP file."; }
+        next(error);
+    }
+}
+
+export async function uploadBusinessDocument(req, res, next) {
+    let writtenPath = "";
+    try {
+        const context = await loadOwnedContext(req, res);
+        if (!context) return;
+        if (context.productSlug !== "business-profile" || context.user.accountType !== "business_owner") return res.status(403).json({ success: false, message: "Only the company owner can upload company documents." });
+        if (!req.file) return res.status(400).json({ success: false, message: "Choose a document to upload." });
+        const documentType = String(req.body?.documentType || "").trim();
+        const label = String(req.body?.label || "").trim();
+        if (!businessDocumentTypes.has(documentType)) return res.status(400).json({ success: false, message: "Choose a valid document type." });
+        if (!label || label.length > 160) return res.status(400).json({ success: false, message: "Document label is required and must be 160 characters or fewer." });
+        const extension = path.extname(path.basename(req.file.originalname || "")).toLowerCase();
+        if (!businessDocumentMimeByExtension[extension] || businessDocumentMimeByExtension[extension] !== req.file.mimetype) return res.status(400).json({ success: false, message: "The document type does not match the uploaded file." });
+        const bytes = req.file.buffer;
+        const isPdf = extension === ".pdf" && bytes.subarray(0, 5).toString() === "%PDF-";
+        const isPng = extension === ".png" && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        const isJpeg = [".jpg", ".jpeg"].includes(extension) && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+        const isZipOffice = [".docx", ".pptx", ".xlsx"].includes(extension) && bytes[0] === 0x50 && bytes[1] === 0x4b;
+        const isOleOffice = [".doc", ".ppt", ".xls"].includes(extension) && bytes.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+        if (!(isPdf || isPng || isJpeg || isZipOffice || isOleOffice)) return res.status(400).json({ success: false, message: "This file is not a valid document in the selected format." });
+        await mkdir(businessDocumentDirectory, { recursive: true });
+        const filename = `${randomBytes(16).toString("hex")}${extension}`;
+        writtenPath = path.join(businessDocumentDirectory, filename);
+        await writeFile(writtenPath, bytes, { flag: "wx" });
+        const document = { documentType, label, fileName: path.basename(req.file.originalname).slice(0, 240), url: `/uploads/business-documents/${filename}` };
+        context.company.documents.push(document);
+        await context.company.save();
+        return res.status(201).json({ success: true, message: "Company document uploaded.", data: { document } });
+    } catch (error) {
+        if (writtenPath) await unlink(writtenPath).catch(() => {});
+        next(error);
+    }
+}
+
+export async function uploadProfessionalResume(req, res, next) {
+    let writtenPath = "";
+    try {
+        if (req.params.productSlug !== "professional-profile") return res.status(404).json({ success: false, message: "Resume upload is only available for Professional Profiles." });
+        const context = await loadOwnedContext(req, res);
+        if (!context) return;
+        if (!req.file || req.file.mimetype !== "application/pdf" || req.file.buffer.subarray(0, 5).toString() !== "%PDF-") return res.status(400).json({ success: false, message: "Choose a valid PDF file for your resume." });
+        await mkdir(mediaDirectory, { recursive: true });
+        const filename = `${randomBytes(16).toString("hex")}.pdf`;
+        writtenPath = path.join(mediaDirectory, filename);
+        await writeFile(writtenPath, req.file.buffer, { flag: "wx" });
+        return res.status(201).json({ success: true, message: "Resume PDF uploaded.", data: { url: `/uploads/digital-profiles/${filename}` } });
+    } catch (error) {
+        if (writtenPath) await unlink(writtenPath).catch(() => {});
         next(error);
     }
 }
@@ -252,11 +419,11 @@ export async function getBusinessTeam(req, res, next) {
         const order = await getOwnedProductOrder(req.user.id, "business-profile");
         if (!order) return res.status(403).json({ success: false, message: "An active Business Profile subscription is required." });
         const { company } = await getOrCreateProfile(owner, order, "business-profile");
-        const members = await BusinessTeamMember.find({ ownerUserId: req.user.id, companyId: company._id }).populate("employeeUserId", "name email isActive").populate("profileId", "slug status data").sort({ createdAt: -1 }).lean();
+        const members = await BusinessTeamMember.find({ ownerUserId: req.user.id, companyId: company._id }).populate("employeeUserId", "name email isActive").populate("profileId", "slug status data").sort({ createdAt: -1 });
         const output = await Promise.all(members.map(async (member) => {
             const [memberOrder, subscription] = await Promise.all([
-                Order.findOne({ userId: member.employeeUserId?._id, productId: order.productId }).sort({ createdAt: -1 }).select("_id orderNumber"),
-                Subscription.findOne({ userId: req.user.id, beneficiaryUserId: member.employeeUserId?._id, status: { $in: ["active", "authenticated", "created", "past_due"] } }).sort({ createdAt: -1 }).populate("planId", "recurringPrice billingInterval")
+                Order.findOne({ userId: member.employeeUserId?._id, packageId: order.packageId }).sort({ createdAt: -1 }).select("_id orderNumber"),
+                Subscription.findOne({ userId: req.user.id, beneficiaryUserId: member.employeeUserId?._id, status: { $in: ["active", "authenticated", "created", "past_due", "halted", "paused"] } }).sort({ createdAt: -1 }).populate("planId", "recurringPrice billingInterval")
             ]);
             return { ...member, subscription: subscription ? { id: subscription._id, status: subscription.status, cancelAtPeriodEnd: subscription.cancelAtPeriodEnd, currentPeriodEnd: subscription.currentPeriodEnd, price: subscription.planId?.recurringPrice || 99, interval: subscription.planId?.billingInterval || "monthly" } : null, orderId: memberOrder?._id };
         }));
@@ -274,7 +441,7 @@ export async function createBusinessTeamMember(req, res, next) {
         if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return res.status(400).json({ success: false, message: "Enter the employee’s name and a valid email address." });
         if (typeof password !== "string" || password.length < 10) return res.status(400).json({ success: false, message: "Set an initial password with at least 10 characters. The employee can change it after signing in." });
         const normalizedEmail = email.trim().toLowerCase();
-        if (await User.exists({ email: normalizedEmail })) return res.status(409).json({ success: false, message: "An account with this email already exists." });
+        if (await User.existsByEmail(normalizedEmail)) return res.status(409).json({ success: false, message: "An account with this email already exists." });
         const company = await ensureCompany(await User.findById(req.user.id).select("name accountType"), ownerOrder);
         const employee = await User.create({ name: name.trim(), email: normalizedEmail, password: await bcrypt.hash(password, 12), accountType: "business_employee", parentBusinessOwnerId: req.user.id, isActive: false });
         const member = await BusinessTeamMember.create({ ownerUserId: req.user.id, employeeUserId: employee._id, companyId: company._id, designation: String(designation).trim().slice(0, 120), createdBy: req.user.id, status: "pending_payment" });
@@ -309,25 +476,31 @@ function getDevice(req) {
 }
 
 async function getAvailablePublicProfile(slug) {
-    const profile = await DigitalProfile.findOne({ slug: String(slug || "").toLowerCase(), publicEnabled: true }).lean();
+    const requestedSlug = String(slug || "").toLowerCase();
+    const profile = await DigitalProfile.findOne({ slug: requestedSlug, publicEnabled: true })
+        || await DigitalProfile.findOne({ previousSlugs: requestedSlug, productSlug: { $nin: ["creator-profile", "professional-profile"] }, publicEnabled: true });
     if (!profile) return { profile: null, ended: false };
     if (profile.status !== "active") return { profile: null, ended: false };
-    const [order, user] = await Promise.all([Order.findById(profile.orderId).select("_id"), User.findById(profile.userId).select("name profilePhoto isActive")]);
+    const [order, user] = await Promise.all([Order.findById(profile.orderId).select("_id"), User.findById(profile.userId).select("name profilePhoto businessProfile isActive")]);
     if (!order || !user?.isActive || !(await getOwnedProductOrder(profile.userId, profile.productSlug))) return { profile, ended: true };
     if (profile.profileKind === "employee" && !(await BusinessTeamMember.exists({ employeeUserId: profile.userId, status: "active" }))) return { profile, ended: true };
-    const company = profile.companyId ? await CompanyProfile.findById(profile.companyId).lean() : null;
+    const company = profile.companyId ? await CompanyProfile.findById(profile.companyId) : null;
     return { profile, user, company, ended: false };
 }
 
 export async function getPublicDigitalProfile(req, res, next) {
     try {
         const { profile, user, company, ended } = await getAvailablePublicProfile(req.params.slug);
+        if (req.params.businessSlug && (!company || ![company.slug, ...(company.previousSlugs || [])].includes(String(req.params.businessSlug).toLowerCase()))) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         if (ended) return res.status(200).json({ success: true, data: { state: "subscription_ended" } });
         if (!profile || !user) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         const source = req.query.source === "nfc" ? "nfc" : req.query.source === "qr" ? "qr" : "link";
         const sessionId = String(req.query.sessionId || "").slice(0, 100);
         await DigitalProfileScan.create({ profileId: profile._id, userId: profile.userId, source, sessionId, country: getCountry(req), deviceType: getDevice(req) });
-        return res.status(200).json({ success: true, data: { state: "active", profile: { slug: profile.slug, productSlug: profile.productSlug, profileKind: profile.profileKind, theme: profile.theme, language: profile.language, data: profile.data, user: { name: user.name, profilePhoto: user.profilePhoto } }, company } });
+        const profileData = profile.productSlug === "business-profile" ? { ...(profile.data || {}), ...(user.businessProfile || {}), slug: profile.slug } : profile.data;
+        const teamRecords = company ? await BusinessTeamMember.find({ companyId: company._id, status: "active" }).populate("employeeUserId", "businessProfile").populate("profileId", "slug status") : [];
+        const publicTeam = teamRecords.filter((member) => member.profileId?.status === "active" && member.employeeUserId?.businessProfile).map((member) => ({ displayName: member.employeeUserId.businessProfile.displayName || "Team member", designation: member.designation || member.employeeUserId.businessProfile.designation || "", profilePhoto: member.employeeUserId.businessProfile.profilePhoto || "", slug: member.profileId.slug }));
+        return res.status(200).json({ success: true, data: { state: "active", profile: { slug: profile.slug, productSlug: profile.productSlug, profileKind: profile.profileKind, theme: profile.theme, language: profile.language, data: profileData }, company, companyMembers: publicTeam } });
     } catch (error) { next(error); }
 }
 
@@ -348,12 +521,12 @@ export async function captureDigitalProfileLead(req, res, next) {
         const { profile, ended } = await getAvailablePublicProfile(req.params.slug);
         if (ended) return res.status(410).json({ success: false, message: "This profile is no longer active." });
         if (!profile) return res.status(404).json({ success: false, message: "This profile is unavailable." });
-        if (!profile.data?.leadCaptureEnabled) return res.status(404).json({ success: false, message: "Lead capture is not enabled on this profile." });
         const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+        const phone = typeof req.body?.phone === "string" ? req.body.phone.trim() : "";
         const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
         const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
-        if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ success: false, message: "Enter your name and a valid email address." });
-        await DigitalProfileLead.create({ profileId: profile._id, userId: profile.userId, name: name.slice(0, 120), email: email.slice(0, 254), message: message.slice(0, 2000), country: getCountry(req) });
+        if (!name || !phone || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !message) return res.status(400).json({ success: false, message: "Enter your name, phone, a valid email address, and message." });
+        await DigitalProfileLead.create({ profileId: profile._id, userId: profile.userId, name: name.slice(0, 120), phone: phone.slice(0, 30), email: email.slice(0, 254), message: message.slice(0, 2000), leadType: 1, country: getCountry(req) });
         await DigitalProfileEvent.create({ profileId: profile._id, userId: profile.userId, eventType: "lead", country: getCountry(req) });
         return res.status(201).json({ success: true, message: "Thanks — your message has been sent." });
     } catch (error) { next(error); }

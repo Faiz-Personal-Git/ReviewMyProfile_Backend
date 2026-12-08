@@ -1,5 +1,15 @@
 
 import mongoose from "mongoose";
+import { protectContactData } from "../utils/contactDataEncryption.js";
+
+const orderLineItemSchema = new mongoose.Schema({
+    productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
+    planId: { type: mongoose.Schema.Types.ObjectId, ref: "Plan", default: null },
+    quantity: { type: Number, required: true, min: 1, max: 99 },
+    variant: { type: String, trim: true, default: "", maxlength: 80 },
+    unitPrice: { type: Number, required: true, min: 0 },
+    totalPrice: { type: Number, required: true, min: 0 }
+}, { _id: false });
 
 const orderSchema = new mongoose.Schema(
     {
@@ -32,14 +42,23 @@ const orderSchema = new mongoose.Schema(
         productId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Product",
-            required: true
+            default: null
+        },
+
+        packageId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Package",
+            default: null,
+            index: true
         },
 
         planId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Plan",
-            required: true
+            default: null
         },
+
+        lineItems: { type: [orderLineItemSchema], default: [] },
 
         renewalOfOrderId: {
             type: mongoose.Schema.Types.ObjectId,
@@ -133,6 +152,7 @@ const orderSchema = new mongoose.Schema(
         shippingSnapshot: {
             fullName: { type: String, default: "" },
             phone: { type: String, default: "" },
+            email: { type: String, default: "" },
             addressLine1: { type: String, default: "" },
             addressLine2: { type: String, default: "" },
             city: { type: String, default: "" },
@@ -145,6 +165,8 @@ const orderSchema = new mongoose.Schema(
         timestamps: true
     }
 );
+
+protectContactData(orderSchema);
 
 const Order = mongoose.model("Order", orderSchema);
 

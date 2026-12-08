@@ -1,5 +1,6 @@
 
 import mongoose from "mongoose";
+import { protectContactData } from "../utils/contactDataEncryption.js";
 
 const paymentSchema = new mongoose.Schema(
     {
@@ -71,6 +72,8 @@ const paymentSchema = new mongoose.Schema(
         timestamps: true
     }
 );
+
+protectContactData(paymentSchema);
 
 const Payment = mongoose.model("Payment", paymentSchema);
 

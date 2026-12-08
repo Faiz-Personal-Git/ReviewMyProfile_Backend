@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import User from "../models/user.model.js";
+import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 
 const profileDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../uploads/profiles");
 
@@ -46,10 +47,18 @@ export async function updateMyProfile(req, res, next) {
             if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
                 return res.status(400).json({ success: false, message: "Enter a valid email address." });
             }
-            user.email = email.trim().toLowerCase();
+            const normalizedEmail = email.trim().toLowerCase();
+            const existingUser = await User.findByEmail(normalizedEmail);
+            if (existingUser && String(existingUser._id) !== String(user._id)) {
+                return res.status(409).json({ success: false, message: "That email address is already registered." });
+            }
+            user.email = normalizedEmail;
         }
         if (phone !== undefined) {
             if (typeof phone !== "string" || phone.trim().length > 30) return res.status(400).json({ success: false, message: "Phone number must be 30 characters or fewer." });
+            const normalizedPhone = normalizePhoneNumber(phone);
+            if (normalizedPhone && !/^\+?\d{7,15}$/.test(normalizedPhone)) return res.status(400).json({ success: false, message: "Enter a valid phone number with 7 to 15 digits." });
+            if (normalizedPhone && await User.existsByPhone(normalizedPhone, { excludeUserId: user._id })) return res.status(409).json({ success: false, message: "That phone number is already registered." });
             user.phone = phone.trim();
         }
         if (profilePhoto !== undefined) {
@@ -63,7 +72,7 @@ export async function updateMyProfile(req, res, next) {
         await user.save();
         return res.status(200).json({ success: true, message: "Profile updated successfully.", data: profileData(user) });
     } catch (error) {
-        if (error.code === 11000) return res.status(409).json({ success: false, message: "That email address is already registered." });
+        if (error.code === 11000) return res.status(409).json({ success: false, message: "That email address or phone number is already registered." });
         next(error);
     }
 }

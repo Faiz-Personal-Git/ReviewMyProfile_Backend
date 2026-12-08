@@ -1,15 +1,19 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import mongoose from "mongoose";
 import { configuration } from "../config/configuration.js";
 import Order from "../models/order.model.js";
 import Payment from "../models/payment.model.js";
 import Plan from "../models/plan.model.js";
 import Product from "../models/product.model.js";
+import Package from "../models/package.model.js";
 import Subscription from "../models/subscription.model.js";
 import User from "../models/user.model.js";
 import { getOwnedProductOrder } from "./googleReviewDashboard.controller.js";
 import ReviewCard from "../models/reviewCard.model.js";
 import BusinessTeamMember from "../models/businessTeamMember.model.js";
+import PurchaseIntent from "../models/purchaseIntent.model.js";
+import ShippingAddress from "../models/shippingAddress.model.js";
+import { createShippingSnapshot } from "../services/shippingAddress.service.js";
 
 const MAX_SUBSCRIPTION_BILLING_CYCLES = 1200;
 
@@ -66,8 +70,28 @@ export async function createSubscriptionCheckout(req, res, next) {
     let order;
     let subscription;
     let createdOrder = false;
+    let purchaseIntent;
     try {
-        const { planId, beneficiaryUserId } = req.body || {};
+        const { beneficiaryUserId, purchaseToken } = req.body || {};
+        let { planId } = req.body || {};
+        if (purchaseToken !== undefined) {
+            if (typeof purchaseToken !== "string" || purchaseToken.length < 32 || purchaseToken.length > 100) return res.status(400).json({ success: false, message: "Purchase session is invalid or expired." });
+            purchaseIntent = await PurchaseIntent.findOne({ tokenHash: createHash("sha256").update(purchaseToken).digest("hex"), userId: req.user.id, status: { $in: ["pending", "checkout_created"] }, expiresAt: { $gt: new Date() } });
+            if (!purchaseIntent) return res.status(404).json({ success: false, message: "Purchase session is invalid, expired, or unavailable." });
+            planId = purchaseIntent.planId;
+            if (purchaseIntent.status === "checkout_created" && purchaseIntent.gatewayOrderId && purchaseIntent.orderId) {
+                const prior = await Subscription.findOne({ orderId: purchaseIntent.orderId, userId: req.user.id, gatewaySubscriptionId: purchaseIntent.gatewayOrderId });
+                if (prior) {
+                    const [plan, product, user] = await Promise.all([
+                        Plan.findById(purchaseIntent.planId), Package.findById(purchaseIntent.packageId), User.findById(req.user.id).select("name email")
+                    ]);
+                    if (plan && product && user) return res.status(200).json({ success: true, data: { keyId: configuration.razorpayKeyId, subscriptionId: purchaseIntent.gatewayOrderId, planName: plan.planName, productName: product.name, amount: plan.recurringPrice, currency: "INR", customer: { name: user.name, email: user.email } } });
+                }
+            }
+            if (purchaseIntent.status !== "pending") return res.status(409).json({ success: false, message: "Checkout is already being prepared. Please retry in a moment." });
+            purchaseIntent = await PurchaseIntent.findOneAndUpdate({ _id: purchaseIntent._id, status: "pending" }, { $set: { status: "checkout_creating" } }, { new: true });
+            if (!purchaseIntent) return res.status(409).json({ success: false, message: "Checkout is already being prepared. Please retry in a moment." });
+        }
         if (!mongoose.isValidObjectId(planId)) {
             return res.status(400).json({ success: false, message: "Choose a valid subscription plan." });
         }
@@ -75,7 +99,9 @@ export async function createSubscriptionCheckout(req, res, next) {
         if (!plan || plan.billingType !== "recurring") {
             return res.status(404).json({ success: false, message: "Subscription plan was not found." });
         }
-        const product = await Product.findOne({ _id: plan.productId, isActive: true });
+        const product = plan.packageId
+            ? await Package.findOne({ _id: plan.packageId, isActive: true })
+            : await Product.findOne({ _id: plan.productId, isActive: true });
         const user = await User.findById(req.user.id).select("name email accountType");
         if (!product || !user) return res.status(404).json({ success: false, message: "Product or account was not found." });
 
@@ -89,7 +115,13 @@ export async function createSubscriptionCheckout(req, res, next) {
         }
         const account = beneficiary || user;
 
-        const existingOrders = await Order.find({ userId: account._id, productId: product._id }).sort({ createdAt: -1 });
+        if (purchaseIntent?.gatewayOrderId && purchaseIntent.orderId) {
+            const previous = await Subscription.findOne({ orderId: purchaseIntent.orderId, userId: req.user.id, gatewaySubscriptionId: purchaseIntent.gatewayOrderId });
+            if (previous) return res.status(200).json({ success: true, data: { keyId: configuration.razorpayKeyId, subscriptionId: purchaseIntent.gatewayOrderId, planName: plan.planName, productName: product.name, amount: plan.recurringPrice, currency: "INR", customer: { name: user.name, email: user.email } } });
+        }
+
+        const ownerFilter = plan.packageId ? { packageId: product._id } : { productId: product._id };
+        const existingOrders = await Order.find({ userId: account._id, ...ownerFilter }).sort({ createdAt: -1 });
         if (existingOrders.length) {
             const existingSubscription = await Subscription.findOne({
                 userId: user._id,
@@ -116,7 +148,7 @@ export async function createSubscriptionCheckout(req, res, next) {
                 orderNumber: `RMP-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`,
                 userId: account._id,
                 ...(beneficiary ? { accountOwnerUserId: user._id } : {}),
-                productId: product._id,
+                ...(plan.packageId ? { packageId: product._id } : { productId: product._id }),
                 planId: plan._id,
                 billingType: "recurring",
                 quantity: 1,
@@ -141,6 +173,12 @@ export async function createSubscriptionCheckout(req, res, next) {
         });
         subscription.gatewaySubscriptionId = gatewaySubscription.id;
         await subscription.save();
+        if (purchaseIntent) {
+            purchaseIntent.orderId = order._id;
+            purchaseIntent.gatewayOrderId = gatewaySubscription.id;
+            purchaseIntent.status = "checkout_created";
+            await purchaseIntent.save();
+        }
         await Payment.create({
             orderId: order._id,
             userId: user._id,
@@ -165,6 +203,7 @@ export async function createSubscriptionCheckout(req, res, next) {
             }
         });
     } catch (error) {
+        if (purchaseIntent?.status === "checkout_creating") await PurchaseIntent.updateOne({ _id: purchaseIntent._id, status: "checkout_creating" }, { $set: { status: "pending" } }).catch(() => {});
         if (subscription) await Subscription.deleteOne({ _id: subscription._id }).catch(() => {});
         if (createdOrder && order) await Order.deleteOne({ _id: order._id }).catch(() => {});
         next(error);
@@ -212,7 +251,8 @@ export async function verifySubscriptionCheckout(req, res, next) {
             { transactionId: paymentId, status: dashboardAccess ? "success" : "pending", paidAt: dashboardAccess ? new Date() : null, gatewayResponse: gatewaySubscription }
         );
         if (dashboardAccess && order) {
-            const purchasedProduct = await Product.findById(order.productId).select("slug");
+            await PurchaseIntent.updateOne({ orderId: order._id, userId: req.user.id, status: "checkout_created" }, { $set: { status: "completed" } });
+            const purchasedProduct = order.packageId ? await Package.findById(order.packageId).select("slug") : await Product.findById(order.productId).select("slug");
             const dashboardUserId = subscription.beneficiaryUserId || req.user.id;
             if (purchasedProduct) {
                 await getOwnedProductOrder(dashboardUserId, purchasedProduct.slug);
@@ -238,6 +278,143 @@ export async function verifySubscriptionCheckout(req, res, next) {
     }
 }
 
+export async function createPurchaseCheckout(req, res, next) {
+    
+    let intent;
+    let order;
+    try {
+        const { purchaseToken } = req.body || {};
+        if (typeof purchaseToken !== "string" || purchaseToken.length < 32 || purchaseToken.length > 100) return res.status(400).json({ success: false, message: "Purchase session is invalid or expired." });
+        const tokenHash = createHash("sha256").update(purchaseToken).digest("hex");
+        intent = await PurchaseIntent.findOne({ tokenHash, userId: req.user.id, expiresAt: { $gt: new Date() }, status: { $in: ["pending", "checkout_created"] } });
+        if (!intent) return res.status(404).json({ success: false, message: "Purchase session is invalid, expired, or unavailable." });
+
+        const requestedItems = intent.items?.length ? intent.items : [{ productId: intent.productId, planId: intent.planId, quantity: 1, variant: "" }];
+        const [resolvedItems, user] = await Promise.all([
+            Promise.all(requestedItems.map(async (item) => {
+                const [product, plan] = await Promise.all([
+                    Product.findOne({ _id: item.productId, isActive: true }),
+                    item.planId ? Plan.findOne({ _id: item.planId, productId: item.productId, isActive: true }) : null
+                ]);
+                return { product, plan, quantity: item.quantity || 1, variant: item.variant || "", unitPrice: plan?.setupPrice ?? product?.price };
+            })),
+            User.findById(req.user.id).select("name email")
+        ]);
+        if (!user || resolvedItems.some(({ product, plan, unitPrice }) => !product || (plan && plan.billingType !== "one_time") || !Number.isFinite(Number(unitPrice)) || Number(unitPrice) <= 0)) return res.status(400).json({ success: false, message: "This purchase is not configured as a one-time card checkout." });
+        const amount = resolvedItems.reduce((sum, { unitPrice, quantity }) => sum + Number(unitPrice) * quantity, 0);
+        if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ success: false, message: "This card order does not have a valid price." });
+        const product = resolvedItems[0].product;
+        const plan = resolvedItems[0].plan || null;
+        const lineItems = resolvedItems.map(({ product, plan, quantity, variant, unitPrice }) => ({ productId: product._id, ...(plan ? { planId: plan._id } : {}), quantity, variant, unitPrice: Number(unitPrice), totalPrice: Number(unitPrice) * quantity }));
+        const quantity = resolvedItems.reduce((sum, item) => sum + item.quantity, 0);
+        const shippingAddress = await ShippingAddress.findOne({ userId: req.user.id }).sort({ isDefault: -1, updatedAt: -1 });
+
+        if (intent.gatewayOrderId && intent.orderId) {
+            order = await Order.findOne({ _id: intent.orderId, userId: req.user.id, productId: product._id });
+            if (order && order.paymentStatus !== "paid") {
+                if (intent.status === "pending") { intent.status = "checkout_created"; await intent.save(); }
+                await Payment.findOneAndUpdate(
+                    { orderId: order._id, gateway: "razorpay", gatewayOrderId: intent.gatewayOrderId },
+                    { $set: { orderId: order._id, userId: req.user.id, gateway: "razorpay", gatewayOrderId: intent.gatewayOrderId, amount, currency: "INR", status: "pending" } },
+                    { upsert: true, new: true, setDefaultsOnInsert: true }
+                );
+                return res.status(200).json({ success: true, data: { type: "order", keyId: configuration.razorpayKeyId, orderId: intent.gatewayOrderId, amount: Math.round(amount * 100), currency: "INR", productName: product.name, customer: { name: user.name, email: user.email } } });
+            }
+            if (order?.paymentStatus === "paid") return res.status(409).json({ success: false, message: "This card has already been purchased." });
+        }
+        if (intent.status !== "pending") return res.status(409).json({ success: false, message: "Checkout is already being prepared. Please retry in a moment." });
+        intent = await PurchaseIntent.findOneAndUpdate({ _id: intent._id, status: "pending" }, { $set: { status: "checkout_creating" } }, { new: true });
+        if (!intent) return res.status(409).json({ success: false, message: "Checkout is already being prepared. Please retry in a moment." });
+
+        order = intent.orderId ? await Order.findOne({ _id: intent.orderId, userId: req.user.id, productId: product._id, paymentStatus: { $ne: "paid" } }) : null;
+        if (!order) {
+            order = await Order.create({
+                orderNumber: `BLQ-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`,
+                userId: req.user.id,
+                productId: product._id,
+                ...(plan ? { planId: plan._id } : {}),
+                billingType: "one_time",
+                quantity,
+                lineItems,
+                unitPrice: Number(resolvedItems[0].unitPrice),
+                setupPrice: amount,
+                totalAmount: amount,
+                currency: "INR",
+                dashboardAccess: false,
+                ...(shippingAddress ? { shippingAddressId: shippingAddress._id, shippingSnapshot: createShippingSnapshot(shippingAddress) } : {})
+            });
+            intent.orderId = order._id;
+            await intent.save();
+        }
+        const gatewayOrder = await razorpayRequest("/orders", {
+            method: "POST",
+            body: {
+                amount: Math.round(amount * 100), currency: "INR", receipt: order.orderNumber,
+                notes: { orderId: order._id.toString(), purchaseIntentId: intent._id.toString(), productSlug: product.slug }
+            }
+        });
+        intent.gatewayOrderId = gatewayOrder.id;
+        await intent.save();
+        await Payment.findOneAndUpdate(
+            { orderId: order._id, gateway: "razorpay", gatewayOrderId: gatewayOrder.id },
+            { $set: { orderId: order._id, userId: req.user.id, gateway: "razorpay", gatewayOrderId: gatewayOrder.id, amount, currency: "INR", status: "pending", gatewayResponse: { orderId: gatewayOrder.id } } },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        intent.orderId = order._id;
+        intent.gatewayOrderId = gatewayOrder.id;
+        intent.status = "checkout_created";
+        await intent.save();
+        return res.status(201).json({ success: true, data: { type: "order", keyId: configuration.razorpayKeyId, orderId: gatewayOrder.id, amount: gatewayOrder.amount, currency: gatewayOrder.currency, productName: product.name, customer: { name: user.name, email: user.email } } });
+    } catch (error) {
+        if (intent?.status === "checkout_creating") await PurchaseIntent.updateOne({ _id: intent._id, status: "checkout_creating" }, { $set: { status: "pending" } }).catch(() => {});
+        next(error);
+    }
+}
+
+export async function verifyPurchaseCheckout(req, res, next) {
+    try {
+        const { purchaseToken, razorpay_order_id: gatewayOrderId, razorpay_payment_id: paymentId, razorpay_signature: signature } = req.body || {};
+        if (typeof purchaseToken !== "string" || !gatewayOrderId || !paymentId || !signature) return res.status(400).json({ success: false, message: "Payment verification details are incomplete." });
+        const tokenHash = createHash("sha256").update(purchaseToken).digest("hex");
+        const intent = await PurchaseIntent.findOne({ tokenHash, userId: req.user.id, gatewayOrderId, orderId: { $ne: null }, status: { $in: ["checkout_created", "completed"] } });
+        if (!intent) return res.status(404).json({ success: false, message: "Matching purchase session was not found." });
+        const expected = createHmac("sha256", configuration.razorpayKeySecret).update(`${gatewayOrderId}|${paymentId}`).digest("hex");
+        const receivedBuffer = Buffer.from(signature);
+        const expectedBuffer = Buffer.from(expected);
+        if (receivedBuffer.length !== expectedBuffer.length || !timingSafeEqual(receivedBuffer, expectedBuffer)) return res.status(400).json({ success: false, message: "Payment signature could not be verified." });
+
+        const order = await Order.findOne({ _id: intent.orderId, userId: req.user.id, paymentStatus: { $ne: "paid" } });
+        if (!order) {
+            const paidOrder = await Order.findOne({ _id: intent.orderId, userId: req.user.id, paymentStatus: "paid" });
+            if (paidOrder) return res.status(200).json({ success: true, message: "Payment is already verified.", data: { dashboardAccess: paidOrder.dashboardAccess } });
+            return res.status(404).json({ success: false, message: "Matching card order was not found." });
+        }
+        let gatewayPayment = await razorpayRequest(`/payments/${encodeURIComponent(paymentId)}`);
+        const expectedAmount = Math.round(order.totalAmount * 100);
+        if (gatewayPayment.order_id !== gatewayOrderId || Number(gatewayPayment.amount) !== expectedAmount || gatewayPayment.currency !== order.currency) return res.status(400).json({ success: false, message: "The payment does not match this card order." });
+        if (gatewayPayment.status === "authorized") {
+            debugger;
+            await razorpayRequest(`/payments/${encodeURIComponent(paymentId)}/capture`, { method: "POST", body: { amount: expectedAmount, currency: order.currency } });
+            gatewayPayment = await razorpayRequest(`/payments/${encodeURIComponent(paymentId)}`);
+        }
+        if (gatewayPayment.status !== "captured") return res.status(409).json({ success: false, message: "Payment has not been captured yet. You can retry verification shortly." });
+
+        order.paymentStatus = "paid";
+        order.orderStatus = "confirmed";
+        const plan = order.planId ? await Plan.findById(order.planId).select("dashboardAccess") : null;
+        order.dashboardAccess = Boolean(plan?.dashboardAccess);
+        await order.save();
+        await Payment.findOneAndUpdate({ orderId: order._id, gateway: "razorpay", gatewayOrderId }, { $set: { transactionId: paymentId, amount: order.totalAmount, currency: order.currency, paymentMethod: gatewayPayment.method || "", status: "success", paidAt: new Date(), gatewayResponse: gatewayPayment } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+        intent.status = "completed";
+        await intent.save();
+        if (order.dashboardAccess) {
+            const product = order.packageId ? await Package.findById(order.packageId).select("slug") : await Product.findById(order.productId).select("slug");
+            if (product) await getOwnedProductOrder(req.user.id, product.slug);
+        }
+        return res.status(200).json({ success: true, message: "Payment verified successfully.", data: { dashboardAccess: order.dashboardAccess, orderId: order._id } });
+    } catch (error) { next(error); }
+}
+
 export async function cancelProductSubscription(req, res, next) {
     try {
         const productSlug = req.params.productSlug;
@@ -255,7 +432,7 @@ export async function cancelProductSubscription(req, res, next) {
             userId: req.user.id,
             ...(beneficiary ? { beneficiaryUserId: beneficiary._id } : { beneficiaryUserId: null }),
             orderId: order._id,
-            status: { $in: ["authenticated", "active"] }
+            status: { $in: ["authenticated", "active", "past_due", "halted", "paused"] }
         }).sort({ createdAt: -1 });
         if (!subscription?.gatewaySubscriptionId) {
             return res.status(404).json({ success: false, message: "The active payment subscription could not be found." });
@@ -302,14 +479,61 @@ export function cancelSocialMediaSubscription(req, res, next) {
     return cancelProductSubscription(req, res, next);
 }
 
+async function saveWebhookPayment({ order, userId, gatewaySubscriptionId = "", paymentEntity, status }) {
+    if (!paymentEntity?.id || !order || !userId) return null;
+
+    const gatewayOrderId = gatewaySubscriptionId || paymentEntity.order_id;
+    const existing = await Payment.findOne({ gateway: "razorpay", transactionId: paymentEntity.id });
+    const pending = !existing && gatewayOrderId
+        ? await Payment.findOne({
+            gateway: "razorpay",
+            gatewayOrderId,
+            transactionId: "",
+            status: { $in: ["created", "pending"] }
+        })
+        : null;
+    const filter = existing
+        ? { _id: existing._id }
+        : pending
+            ? { _id: pending._id }
+            : { gateway: "razorpay", transactionId: paymentEntity.id };
+    const amount = Number(paymentEntity.amount);
+
+    return Payment.findOneAndUpdate(
+        filter,
+        {
+            $set: {
+                orderId: order._id,
+                userId,
+                gateway: "razorpay",
+                gatewayOrderId,
+                transactionId: paymentEntity.id,
+                amount: Number.isFinite(amount) ? amount / 100 : 0,
+                currency: paymentEntity.currency || order.currency || "INR",
+                paymentMethod: paymentEntity.method || "",
+                status,
+                paidAt: status === "success"
+                    ? (paymentEntity.created_at ? new Date(paymentEntity.created_at * 1000) : new Date())
+                    : null,
+                gatewayResponse: paymentEntity
+            }
+        },
+        { upsert: !existing && !pending, new: true, setDefaultsOnInsert: true }
+    );
+}
+
 export async function handleRazorpayWebhook(req, res, next) {
     try {
+        debugger;
         const webhookSecret = configuration.razorpayWebhookSecret;
         const signature = req.headers["x-razorpay-signature"];
-        if (!webhookSecret) return res.status(503).json({ success: false, message: "Razorpay webhook secret is not configured." });
+        if (!webhookSecret) {
+            return res.status(503).json({ success: false, message: "Razorpay webhook secret is not configured." });
+        }
         if (typeof signature !== "string" || !req.rawBody) {
             return res.status(400).json({ success: false, message: "Webhook signature is missing." });
         }
+
         const expected = createHmac("sha256", webhookSecret).update(req.rawBody).digest("hex");
         const signatureBuffer = Buffer.from(signature);
         const expectedBuffer = Buffer.from(expected);
@@ -318,40 +542,132 @@ export async function handleRazorpayWebhook(req, res, next) {
         }
 
         const event = req.body?.event;
-        const entity = req.body?.payload?.subscription?.entity;
-        const gatewaySubscriptionId = entity?.id || req.body?.payload?.payment?.entity?.subscription_id;
-        if (!gatewaySubscriptionId) return res.status(200).json({ success: true, message: "Webhook received." });
+        const paymentEntity = req.body?.payload?.payment?.entity;
+        const subscriptionEntity = req.body?.payload?.subscription?.entity;
+        const subscriptionId = subscriptionEntity?.id || paymentEntity?.subscription_id;
+        const isSubscriptionEvent = event?.startsWith("subscription.") || Boolean(subscriptionId);
+
+        if (["payment.captured", "payment.failed"].includes(event) && !isSubscriptionEvent && paymentEntity?.order_id) {
+            const paymentRecord = await Payment.findOne({ gateway: "razorpay", gatewayOrderId: paymentEntity.order_id });
+            if (!paymentRecord) {
+                return res.status(200).json({ success: true, message: "Payment order is not managed by this application." });
+            }
+            const order = await Order.findById(paymentRecord.orderId);
+            if (!order || order.billingType !== "one_time") {
+                return res.status(200).json({ success: true, message: "Payment event is not a one time card order." });
+            }
+
+            if (event === "payment.captured") {
+                if (Number(paymentEntity.amount) !== Math.round(order.totalAmount * 100) || paymentEntity.currency !== order.currency) {
+                    return res.status(400).json({ success: false, message: "Captured payment does not match the card order." });
+                }
+                if (order.paymentStatus !== "paid") {
+                    order.paymentStatus = "paid";
+                    order.orderStatus = "confirmed";
+                    const plan = order.planId ? await Plan.findById(order.planId).select("dashboardAccess") : null;
+                    order.dashboardAccess = Boolean(plan?.dashboardAccess);
+                    await order.save();
+                }
+                await saveWebhookPayment({ order, userId: order.userId, paymentEntity, status: "success" });
+                await PurchaseIntent.updateOne({ orderId: order._id, status: "checkout_created" }, { $set: { status: "completed" } });
+                if (order.dashboardAccess) {
+                    const product = order.packageId
+                        ? await Package.findById(order.packageId).select("slug")
+                        : await Product.findById(order.productId).select("slug");
+                    if (product) await getOwnedProductOrder(order.userId, product.slug);
+                }
+                return res.status(200).json({ success: true, message: "Captured card payment processed." });
+            }
+
+            await saveWebhookPayment({ order, userId: order.userId, paymentEntity, status: "failed" });
+            if (order.paymentStatus !== "paid") {
+                order.paymentStatus = "failed";
+                await order.save();
+            }
+            return res.status(200).json({ success: true, message: "Failed card payment recorded." });
+        }
+
+        if (!isSubscriptionEvent || !subscriptionId) {
+            return res.status(200).json({ success: true, message: "Webhook event is not managed by this application." });
+        }
 
         const statusByEvent = {
             "subscription.authenticated": "authenticated",
             "subscription.activated": "active",
             "subscription.charged": "active",
-            "subscription.halted": "past_due",
+            "subscription.pending": "past_due",
+            "subscription.halted": "halted",
             "subscription.paused": "paused",
             "subscription.resumed": "active",
             "subscription.cancelled": "cancelled",
-            "subscription.completed": "expired"
+            "subscription.completed": "expired",
+            "payment.captured": "active",
+            "payment.failed": "past_due"
         };
         const nextStatus = statusByEvent[event];
-        if (!nextStatus) return res.status(200).json({ success: true, message: "Webhook event ignored." });
+        if (!nextStatus) {
+            return res.status(200).json({ success: true, message: "Webhook event ignored." });
+        }
 
-        const subscription = await Subscription.findOne({ gatewaySubscriptionId });
-        if (!subscription) return res.status(200).json({ success: true, message: "Subscription is not managed by this application." });
-        subscription.status = nextStatus;
-        if (entity?.current_start) subscription.currentPeriodStart = new Date(entity.current_start * 1000);
-        if (entity?.current_end) {
-            subscription.currentPeriodEnd = new Date(entity.current_end * 1000);
-            subscription.nextBillingDate = subscription.currentPeriodEnd;
+        const subscription = await Subscription.findOne({ gatewaySubscriptionId: subscriptionId });
+        if (!subscription) {
+            return res.status(200).json({ success: true, message: "Subscription is not managed by this application." });
         }
-        if (event === "subscription.cancelled") {
-            subscription.cancelledAt = entity?.ended_at ? new Date(entity.ended_at * 1000) : new Date();
-            subscription.cancelAtPeriodEnd = false;
-        }
-        await subscription.save();
 
         const order = await Order.findById(subscription.orderId);
-        if (order) {
-            if (["active", "authenticated"].includes(nextStatus)) {
+        if (!order) {
+            return res.status(200).json({ success: true, message: "Subscription order was not found." });
+        }
+
+        const eventTimestamp = Number(req.body?.created_at);
+        const eventAt = Number.isFinite(eventTimestamp) && eventTimestamp > 0
+            ? new Date(eventTimestamp * 1000)
+            : new Date();
+        const applyLifecycleUpdate = !subscription.lastWebhookAt || eventAt >= subscription.lastWebhookAt;
+
+        if (applyLifecycleUpdate) {
+            subscription.status = nextStatus;
+            subscription.lastWebhookAt = eventAt;
+            subscription.lastWebhookEvent = event;
+            if (subscriptionEntity?.start_at) subscription.startDate = new Date(subscriptionEntity.start_at * 1000);
+            if (subscriptionEntity?.current_start) subscription.currentPeriodStart = new Date(subscriptionEntity.current_start * 1000);
+            if (subscriptionEntity?.current_end) {
+                subscription.currentPeriodEnd = new Date(subscriptionEntity.current_end * 1000);
+                subscription.nextBillingDate = subscription.currentPeriodEnd;
+            }
+            if (event === "subscription.cancelled") {
+                subscription.cancelledAt = subscriptionEntity?.ended_at
+                    ? new Date(subscriptionEntity.ended_at * 1000)
+                    : eventAt;
+                subscription.cancelAtPeriodEnd = false;
+            } else if (event === "subscription.completed") {
+                subscription.endedAt = subscriptionEntity?.ended_at
+                    ? new Date(subscriptionEntity.ended_at * 1000)
+                    : eventAt;
+                subscription.cancelAtPeriodEnd = false;
+            } else if (event === "subscription.resumed") {
+                subscription.cancelAtPeriodEnd = false;
+                subscription.cancelledAt = null;
+                subscription.endedAt = null;
+            }
+            await subscription.save();
+        }
+
+        const isSuccessfulCharge = ["payment.captured", "subscription.charged"].includes(event);
+        const isFailedCharge = ["payment.failed", "subscription.pending", "subscription.halted"].includes(event);
+        if (paymentEntity && (isSuccessfulCharge || isFailedCharge || event === "subscription.authenticated")) {
+            debugger;
+            await saveWebhookPayment({
+                order,
+                userId: subscription.userId,
+                gatewaySubscriptionId: subscriptionId,
+                paymentEntity,
+                status: isSuccessfulCharge || event === "subscription.authenticated" ? "success" : "failed"
+            });
+        }
+
+        if (applyLifecycleUpdate) {
+            if (["active", "authenticated"].includes(subscription.status)) {
                 order.dashboardAccess = true;
                 if (order.orderStatus === "pending") order.orderStatus = "confirmed";
             } else {
@@ -360,38 +676,22 @@ export async function handleRazorpayWebhook(req, res, next) {
                     _id: { $ne: subscription._id },
                     status: { $in: ["authenticated", "active"] }
                 }));
-                // Subscription cancellation only disables digital access; it does not undo the physical card order.
             }
-            if (event === "subscription.charged") order.paymentStatus = "paid";
-            if (event === "subscription.halted") order.paymentStatus = "failed";
+            if (isSuccessfulCharge || ["subscription.activated"].includes(event)) order.paymentStatus = "paid";
+            if (isFailedCharge) order.paymentStatus = "failed";
             await order.save();
         }
-        if (["active", "authenticated"].includes(nextStatus) && order) {
-            const purchasedProduct = await Product.findById(order.productId).select("slug");
-            if (purchasedProduct) await getOwnedProductOrder(subscription.userId, purchasedProduct.slug);
+
+        if (applyLifecycleUpdate && ["active", "authenticated"].includes(subscription.status)) {
+            await PurchaseIntent.updateOne({ orderId: order._id, status: "checkout_created" }, { $set: { status: "completed" } });
+            const product = order.packageId
+                ? await Package.findById(order.packageId).select("slug")
+                : await Product.findById(order.productId).select("slug");
+            const dashboardUserId = subscription.beneficiaryUserId || subscription.userId;
+            if (product) await getOwnedProductOrder(dashboardUserId, product.slug);
         }
 
-        const charge = req.body?.payload?.payment?.entity;
-        if (event === "subscription.charged" && charge?.id && order) {
-            await Payment.findOneAndUpdate(
-                { transactionId: charge.id },
-                {
-                    orderId: order._id,
-                    userId: subscription.userId,
-                    gateway: "razorpay",
-                    gatewayOrderId: gatewaySubscriptionId,
-                    transactionId: charge.id,
-                    amount: Number(charge.amount || 0) / 100,
-                    currency: charge.currency || "INR",
-                    paymentMethod: charge.method || "",
-                    status: "success",
-                    paidAt: charge.created_at ? new Date(charge.created_at * 1000) : new Date(),
-                    gatewayResponse: charge
-                },
-                { upsert: true, new: true, setDefaultsOnInsert: true }
-            );
-        }
-        return res.status(200).json({ success: true, message: "Webhook processed." });
+        return res.status(200).json({ success: true, message: "Subscription webhook processed." });
     } catch (error) {
         next(error);
     }

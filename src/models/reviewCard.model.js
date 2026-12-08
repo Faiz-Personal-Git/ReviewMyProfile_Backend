@@ -52,11 +52,30 @@ const reviewCardSchema = new mongoose.Schema(
             default: ""
         },
 
+        themeColor: {
+            type: String,
+            trim: true,
+            lowercase: true,
+            default: "#16834a"
+        },
+
         publicCode: {
             type: String,
             required: [true, "Public code is required"],
             unique: true,
             trim: true
+        },
+
+        // Google Review profile URL slug. Sparse so existing cards and
+        // Social Media cards keep their legacy publicCode URLs.
+        slug: {
+            type: String,
+            trim: true,
+            lowercase: true,
+            unique: true,
+            sparse: true,
+            match: /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/,
+            maxlength: 50
         },
 
         nfcUid: {

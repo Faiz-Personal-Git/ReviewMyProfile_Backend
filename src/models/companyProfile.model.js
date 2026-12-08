@@ -1,12 +1,15 @@
 import mongoose from "mongoose";
+import { protectContactData } from "../utils/contactDataEncryption.js";
 
 const companyProfileSchema = new mongoose.Schema({
     ownerUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, unique: true, index: true },
     ownerOrderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order", required: true, index: true },
     companyName: { type: String, required: true, trim: true, maxlength: 160 },
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    previousSlugs: { type: [String], default: [] },
     logo: { type: String, default: "", trim: true },
     coverImages: { type: [String], default: [] },
+    tagline: { type: String, default: "", trim: true, maxlength: 300 },
     about: { type: String, default: "", trim: true, maxlength: 5000 },
     description: { type: String, default: "", trim: true, maxlength: 5000 },
     services: { type: [mongoose.Schema.Types.Mixed], default: [] },
@@ -24,9 +27,12 @@ const companyProfileSchema = new mongoose.Schema({
     bookingUrl: { type: String, default: "", trim: true },
     embeds: { type: [mongoose.Schema.Types.Mixed], default: [] },
     faqs: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    documents: { type: [mongoose.Schema.Types.Mixed], default: [] },
     theme: { type: String, default: "clean" },
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
+
+protectContactData(companyProfileSchema);
 
 const CompanyProfile = mongoose.model("CompanyProfile", companyProfileSchema);
 export default CompanyProfile;

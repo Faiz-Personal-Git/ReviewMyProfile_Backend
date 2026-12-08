@@ -1,24 +1,35 @@
 import bcrypt from "bcryptjs";
 import User from "../models/user.model.js";
 import { generateAccessToken } from "../utils/generateToken.js";
+import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 
 // SIGN IN
 export const signIn = async (req, res, next) => {
     try {
-        const { email, password } = req.body;
+        const { identifier, email, phone, password } = req.body || {};
+        const signInIdentifier = String(identifier ?? email ?? phone ?? "").trim();
 
-        if (typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
+        if (!signInIdentifier || typeof password !== "string" || !password) {
             return res.status(400).json({
                 success: false,
-                message: "Email and password are required"
+                message: "Email or phone number and password are required"
             });
         }
 
-        const normalizedEmail = email.toLowerCase().trim();
+        const isEmail = signInIdentifier.includes("@");
+        const normalizedIdentifier = isEmail
+            ? signInIdentifier.toLowerCase()
+            : normalizePhoneNumber(signInIdentifier);
+        if (isEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedIdentifier)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address or phone number." });
+        }
+        if (!isEmail && !/^\+?\d{7,15}$/.test(normalizedIdentifier)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address or phone number." });
+        }
 
-        const user = await User.findOne({
-            email: normalizedEmail
-        }).select("+password");
+        const user = isEmail
+            ? await User.findByEmail(normalizedIdentifier, { includePassword: true })
+            : await User.findByPhone(normalizedIdentifier, { includePassword: true });
 
         if (!user || !user.password) {
             return res.status(401).json({
@@ -44,6 +55,15 @@ export const signIn = async (req, res, next) => {
                 success: false,
                 message: "Invalid email or password"
             });
+        }
+
+        if (user.$locals.needsContactEncryptionMigration) {
+            user.email = user.email;
+            if (user.phone) user.phone = user.phone;
+            if (user.businessProfile && Object.keys(user.businessProfile).length) {
+                user.businessProfile = user.businessProfile;
+            }
+            await user.save();
         }
 
         const accessToken = generateAccessToken(user);

@@ -1,20 +1,24 @@
 import { randomBytes } from "node:crypto";
 import Business from "../models/business.model.js";
 import Order from "../models/order.model.js";
+import Package from "../models/package.model.js";
 import Product from "../models/product.model.js";
 import ReviewCard from "../models/reviewCard.model.js";
-import ShippingAddress from "../models/shippingAddress.model.js";
 import Subscription from "../models/subscription.model.js";
 import Shipment from "../models/shipment.model.js";
 import SafetyTag from "../models/safetyTag.model.js";
 import DigitalProfile from "../models/digitalProfile.model.js";
+import User from "../models/user.model.js";
 import { configuration } from "../config/configuration.js";
 import QRCode from "qrcode";
+import { createShippingSnapshot, getShippingAddressForOrder } from "../services/shippingAddress.service.js";
 
 export async function getOwnedProductOrder(userId, productSlug) {
-    const product = await Product.findOne({ slug: productSlug }).select("_id");
-    if (!product) return null;
-    const orders = await Order.find({ userId, productId: product._id }).sort({ createdAt: -1 });
+    const packageRecord = await Package.findOne({ slug: productSlug }).select("_id");
+    const legacyProduct = packageRecord ? null : await Product.findOne({ slug: productSlug }).select("_id");
+    if (!packageRecord && !legacyProduct) return null;
+    const ownerFilter = packageRecord ? { $or: [{ packageId: packageRecord._id }, { productId: packageRecord._id }] } : { productId: legacyProduct._id };
+    const orders = await Order.find({ userId, ...ownerFilter }).sort({ createdAt: -1 });
     if (!orders.length) return null;
     const orderIds = orders.map((order) => order._id);
     const [activeSubscriptions, cards, safetyTags, digitalProfiles] = await Promise.all([
@@ -24,7 +28,9 @@ export async function getOwnedProductOrder(userId, productSlug) {
         DigitalProfile.find({ userId, productSlug, orderId: { $in: orderIds } }).select("orderId").sort({ createdAt: -1 })
     ]);
     const activeSubscription = activeSubscriptions[0];
-    if (!activeSubscription) return null;
+    if (!activeSubscription) {
+        return orders.find((order) => order.billingType === "one_time" && order.paymentStatus === "paid" && order.dashboardAccess) || null;
+    }
     const accessEndsAt = activeSubscription.currentPeriodEnd || activeSubscription.nextBillingDate;
     if (activeSubscription.cancelAtPeriodEnd && accessEndsAt && accessEndsAt <= new Date()) return null;
     const activeOrder = orders.find((item) => item._id.equals(activeSubscription.orderId));
@@ -75,6 +81,38 @@ export function getOwnedGoogleReviewOrder(userId) {
     return getOwnedProductOrder(userId, "google-review-card");
 }
 
+const reviewSlugPattern = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+const reservedReviewSlugs = new Set(["signin", "signup", "dashboard", "review", "profile", "admin", "api", "products", "payment", "google-review"]);
+
+async function suggestReviewSlug(value, currentCardId) {
+    const base = String(value || "business").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 44) || "business";
+    let candidate = base;
+    let suffix = 2;
+    const excluded = currentCardId ? { _id: { $ne: currentCardId } } : {};
+    while (await ReviewCard.exists({ cardType: "google_review", ...excluded, slug: candidate })) {
+        candidate = `${base.slice(0, 46 - String(suffix).length)}-${suffix++}`;
+    }
+    return candidate;
+}
+
+export async function checkGoogleReviewSlugAvailability(req, res, next) {
+    try {
+        const order = await getOwnedGoogleReviewOrder(req.user.id);
+        if (!order) return res.status(403).json({ success: false, message: "An active Google Review Card subscription is required." });
+        const card = await ReviewCard.findOne({ orderId: order._id, userId: req.user.id, cardType: "google_review" }).select("_id slug");
+        const slug = String(req.query.slug || "").trim().toLowerCase();
+        if (slug.length < 3 || slug.length > 50 || !reviewSlugPattern.test(slug)) return res.status(200).json({ success: true, data: { available: false, reason: "format" } });
+        if (reservedReviewSlugs.has(slug)) return res.status(200).json({ success: true, data: { available: false, reason: "reserved" } });
+        const belongsToCard = card?.slug === slug;
+        const conflictQuery = { cardType: "google_review", slug };
+        if (card) conflictQuery._id = { $ne: card._id };
+        const conflict = belongsToCard ? false : await ReviewCard.exists(conflictQuery);
+        return res.status(200).json({ success: true, data: { available: !conflict, reason: conflict ? "taken" : "available", suggestion: conflict ? await suggestReviewSlug(slug, card?._id) : "" } });
+    } catch (error) {
+        next(error);
+    }
+}
+
 function isValidWebUrl(value) {
     try {
         const url = new URL(value);
@@ -89,13 +127,14 @@ export async function getGoogleReviewDashboard(req, res, next) {
         const order = await getOwnedGoogleReviewOrder(req.user.id);
         if (!order) return res.status(403).json({ success: false, message: "An active Google Review Card subscription is required." });
 
-        const [business, shippingAddress, card, subscription, shipment] = await Promise.all([
+        const [business, card, subscription, shipment, user] = await Promise.all([
             order.businessId ? Business.findOne({ _id: order.businessId, userId: req.user.id }) : null,
-            order.shippingAddressId ? ShippingAddress.findOne({ _id: order.shippingAddressId, userId: req.user.id }) : null,
             ReviewCard.findOne({ orderId: order._id, userId: req.user.id }),
             Subscription.findOne({ orderId: order._id, userId: req.user.id }).sort({ createdAt: -1 }),
-            Shipment.findOne({ orderId: order._id, userId: req.user.id }).select("courierName trackingNumber trackingUrl shipmentStatus shippedAt deliveredAt")
+            Shipment.findOne({ orderId: order._id, userId: req.user.id }).select("courierName trackingNumber trackingUrl shipmentStatus shippedAt deliveredAt"),
+            User.findById(req.user.id).select("name email")
         ]);
+        const shippingAddress = await getShippingAddressForOrder(req.user.id, order);
         const cardData = card ? card.toObject() : null;
         if (cardData?.qrCodeUrl) {
             cardData.qrCodeImage = await QRCode.toDataURL(cardData.qrCodeUrl, { errorCorrectionLevel: "M", margin: 2, width: 220 });
@@ -109,12 +148,13 @@ export async function getGoogleReviewDashboard(req, res, next) {
                     orderStatus: order.orderStatus,
                     paymentStatus: order.paymentStatus,
                     shippingStatus: order.shippingStatus,
-                    shippingSnapshot: order.shippingSnapshot,
+                    shippingSnapshot: order.toObject({ getters: true }).shippingSnapshot,
                     shipment,
                     placedAt: order.shippingStatus !== "pending" ? order.updatedAt : null
                 },
+                user,
                 business,
-                shippingAddress,
+                hasShippingAddress: Boolean(shippingAddress),
                 card: cardData,
                 subscription: subscription ? {
                     status: subscription.status,
@@ -133,20 +173,17 @@ export async function saveGoogleReviewSetup(req, res, next) {
         const order = await getOwnedGoogleReviewOrder(req.user.id);
         if (!order) return res.status(403).json({ success: false, message: "An active Google Review Card subscription is required." });
 
-        const { business: businessInput = {}, shipping: shippingInput = {}, cardDesign = "classic", section = "" } = req.body || {};
+        const { business: businessInput = {}, cardDesign = "classic", themeColor = "#16834a" } = req.body || {};
+        const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
+        if (slug.length < 3 || slug.length > 50 || !reviewSlugPattern.test(slug)) return res.status(400).json({ success: false, message: "Profile URL slug is required. Use 3–50 lowercase letters, numbers, dots, or hyphens." });
+        if (reservedReviewSlugs.has(slug)) return res.status(400).json({ success: false, message: "That profile URL is reserved. Choose another slug." });
+        if (!["classic", "review-gradient", "midnight"].includes(cardDesign)) return res.status(400).json({ success: false, message: "Choose an available Google Review template." });
+        const allowedThemeColors = ["#16834a", "#ffffff", "#252b29", "#a3423b", "#32765a", "#425f93", "#b18b4c"];
+        if (!allowedThemeColors.includes(String(themeColor).toLowerCase())) return res.status(400).json({ success: false, message: "Choose an available template color." });
         const businessName = typeof businessInput.businessName === "string" ? businessInput.businessName.trim() : "";
         const reviewUrl = typeof businessInput.googleReviewUrl === "string" ? businessInput.googleReviewUrl.trim() : "";
         if (!businessName) return res.status(400).json({ success: false, message: "Business name is required." });
         if (!reviewUrl || !isValidWebUrl(reviewUrl)) return res.status(400).json({ success: false, message: "Enter a valid Google review link beginning with http:// or https://." });
-
-        const shippingFields = ["fullName", "phone", "alternatePhone", "addressLine1", "addressLine2", "city", "state", "country", "postalCode"];
-        const shippingData = Object.fromEntries(shippingFields.map((field) => [field, String(shippingInput[field] || "").trim()]));
-        const requiredShipping = ["fullName", "phone", "addressLine1", "city", "state", "postalCode"];
-        const hasShippingInput = shippingFields.filter((field) => field !== "country").some((field) => shippingData[field]);
-        const missingShipping = requiredShipping.some((field) => !shippingData[field]);
-        if (hasShippingInput && missingShipping) return res.status(400).json({ success: false, message: "Complete the required shipping details before saving." });
-        if (section === "shipping" && missingShipping) return res.status(400).json({ success: false, message: "Complete the required shipping details before saving." });
-        if (section === "shipping" && order.shippingStatus !== "pending") return res.status(409).json({ success: false, message: "Shipping details are locked after you place the order. Contact support if they need to change." });
 
         const businessData = {
             businessName,
@@ -181,48 +218,30 @@ export async function saveGoogleReviewSetup(req, res, next) {
         order.businessId = business._id;
         await order.save();
 
-        let shippingAddress = null;
-        if (hasShippingInput && order.shippingStatus === "pending") {
-            if (order.shippingAddressId) {
-                shippingAddress = await ShippingAddress.findOneAndUpdate(
-                    { _id: order.shippingAddressId, userId: req.user.id },
-                    { $set: shippingData },
-                    { new: true, runValidators: true }
-                );
-            } else {
-                shippingAddress = await ShippingAddress.create({ ...shippingData, userId: req.user.id, isDefault: true });
-                order.shippingAddressId = shippingAddress._id;
-            }
-        } else if (order.shippingAddressId) {
-            shippingAddress = await ShippingAddress.findOne({ _id: order.shippingAddressId, userId: req.user.id });
-        }
-        if (order.shippingAddressId && !shippingAddress) return res.status(404).json({ success: false, message: "Shipping address was not found." });
-
         order.dashboardAccess = true;
         await order.save();
 
-        const publicCode = randomBytes(8).toString("hex");
-        const publicUrl = `${(configuration.clientUrl || "http://localhost:5173").split(",")[0].replace(/\/$/, "")}/review/${publicCode}?source=qr`;
-        const card = await ReviewCard.findOneAndUpdate(
-            { orderId: order._id, userId: req.user.id },
-            {
-                $set: { businessId: business._id, planId: order.planId, cardDesign, destinationUrl: reviewUrl },
-                $setOnInsert: {
-                    orderId: order._id,
-                    userId: req.user.id,
-                    cardNumber: `GRC-${randomBytes(5).toString("hex").toUpperCase()}`,
-                    publicCode,
-                    cardName: "Google Review Card",
-                    cardType: "google_review",
-                    status: "pending",
-                    qrCodeUrl: publicUrl
-                }
-            },
-            { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
-        );
+        let card = await ReviewCard.findOne({ orderId: order._id, userId: req.user.id, cardType: "google_review" });
+        if (!card) {
+            const publicCode = randomBytes(8).toString("hex");
+            card = new ReviewCard({ orderId: order._id, userId: req.user.id, businessId: business._id, planId: order.planId, cardNumber: `GRC-${randomBytes(5).toString("hex").toUpperCase()}`, publicCode, cardName: "Google Review Card", cardType: "google_review", status: "pending" });
+        }
+        const conflict = await ReviewCard.exists({ cardType: "google_review", _id: { $ne: card._id }, slug });
+        if (conflict) return res.status(409).json({ success: false, message: `That profile URL is already in use. Try ${await suggestReviewSlug(slug, card._id)}.` });
+        card.slug = slug;
+        card.businessId = business._id;
+        card.planId = order.planId;
+        card.cardDesign = cardDesign;
+        card.themeColor = String(themeColor).toLowerCase();
+        card.destinationUrl = reviewUrl;
+        const clientUrl = (configuration.clientUrl || "http://localhost:5173").split(",")[0].replace(/\/$/, "");
+        card.qrCodeUrl = `${clientUrl}/review/${encodeURIComponent(slug)}?source=qr`;
+        await card.save();
+        await ReviewCard.updateOne({ _id: card._id }, { $unset: { previousSlugs: 1 } });
 
-        return res.status(200).json({ success: true, message: hasShippingInput ? "Business, card, and shipping details saved." : "Business and card details saved.", data: { business, shippingAddress, card } });
+        return res.status(200).json({ success: true, message: "Business and card details saved.", data: { business, card } });
     } catch (error) {
+        if (error.code === 11000) return res.status(409).json({ success: false, message: "That profile URL was just claimed. Choose another slug and try again." });
         next(error);
     }
 }
@@ -235,13 +254,13 @@ export async function placeGoogleReviewOrder(req, res, next) {
             return res.status(200).json({ success: true, message: "This card order has already been placed.", data: { orderStatus: order.orderStatus, shippingStatus: order.shippingStatus, orderNumber: order.orderNumber } });
         }
 
-        const [business, shippingAddress, card] = await Promise.all([
+        const [business, card] = await Promise.all([
             order.businessId ? Business.findOne({ _id: order.businessId, userId: req.user.id }) : null,
-            order.shippingAddressId ? ShippingAddress.findOne({ _id: order.shippingAddressId, userId: req.user.id }) : null,
             ReviewCard.findOne({ orderId: order._id, userId: req.user.id })
         ]);
+        const shippingAddress = await getShippingAddressForOrder(req.user.id, order);
         if (!business || !shippingAddress || !card || !business.googleReviewUrl) {
-            return res.status(400).json({ success: false, message: "Save your business, Google review, card, and shipping details before placing the order." });
+            return res.status(400).json({ success: false, message: "Save your business and card details, then add a shipping address in the Master Dashboard." });
         }
 
         const placedOrder = await Order.findOneAndUpdate(
@@ -251,16 +270,7 @@ export async function placeGoogleReviewOrder(req, res, next) {
                     orderStatus: "processing",
                     shippingStatus: "processing",
                     shippingAddressId: shippingAddress._id,
-                    shippingSnapshot: {
-                        fullName: shippingAddress.fullName,
-                        phone: shippingAddress.phone,
-                        addressLine1: shippingAddress.addressLine1,
-                        addressLine2: shippingAddress.addressLine2,
-                        city: shippingAddress.city,
-                        state: shippingAddress.state,
-                        country: shippingAddress.country,
-                        postalCode: shippingAddress.postalCode
-                    }
+                    shippingSnapshot: createShippingSnapshot(shippingAddress)
                 }
             },
             { new: true }

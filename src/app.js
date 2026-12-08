@@ -83,9 +83,14 @@ if (configuration.node_env !== "test") {
 
 
 // GLOBAL RATE LIMITER
+const configuredRateLimit = Number(process.env.API_RATE_LIMIT_MAX);
+const globalRateLimit = Number.isInteger(configuredRateLimit) && configuredRateLimit > 0
+    ? configuredRateLimit
+    : configuration.node_env === "production" ? 1000 : 5000;
+
 const globalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 200,
+    limit: globalRateLimit,
     standardHeaders: "draft-8",
     legacyHeaders: false,
     message: {
@@ -119,6 +124,8 @@ app.use("/api/v1/safety-tags", routes.safetyTagRoutes);
 app.use("/api/v1/profile-cards", routes.digitalProfileRoutes);
 app.use("/api/v1/public", routes.publicReviewRoutes);
 app.use("/api/v1/admin/orders", routes.adminOrderRoutes);
+app.use("/api/v1/admin/contact-data", routes.adminContactDataRoutes);
+app.use("/api/v1/admin/products", routes.adminProductRoutes);
 
 
 // ERROR HANDLING

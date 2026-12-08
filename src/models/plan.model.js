@@ -3,10 +3,17 @@ import mongoose from "mongoose";
 
 const planSchema = new mongoose.Schema(
     {
+        packageId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Package",
+            default: null,
+            index: true
+        },
+
         productId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Product",
-            required: true
+            default: null
         },
 
         planName: {

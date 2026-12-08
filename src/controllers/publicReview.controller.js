@@ -22,8 +22,15 @@ function detectBrowser(userAgent = "") {
 }
 
 async function findPublicCard(publicCode) {
-    if (typeof publicCode !== "string" || !/^[a-f\d]{16}$/i.test(publicCode)) return null;
-    const card = await ReviewCard.findOne({ publicCode: publicCode.toLowerCase() });
+    if (typeof publicCode !== "string" || !/^[a-z0-9.-]{3,50}$/i.test(publicCode)) return null;
+    const key = publicCode.toLowerCase();
+    const card = await ReviewCard.findOne({
+        cardType: "google_review",
+        $or: [
+            { publicCode: key },
+            { slug: key }
+        ]
+    });
     if (!card) return null;
     if (["inactive", "blocked", "lost", "replaced"].includes(card.status)) return null;
     const [business, order, subscription] = await Promise.all([
@@ -63,6 +70,8 @@ export async function getPublicReviewForm(req, res, next) {
             data: {
                 trackingId: scan._id,
                 source,
+                cardDesign: record.card.cardDesign || "classic",
+                themeColor: record.card.themeColor || "#16834a",
                 business: {
                     name: record.business.businessName,
                     category: record.business.businessCategory,
@@ -106,7 +115,7 @@ export async function submitPublicFeedback(req, res, next) {
             feedback: feedbackText,
             googleReviewUrl: record.business.googleReviewUrl,
             submissionStatus: "submitted",
-            copyStatus: req.body?.copyStatus === "success" ? "success" : "failed"
+            copyStatus: rating < 3 ? "pending" : req.body?.copyStatus === "success" ? "success" : "failed"
         });
         scan.feedbackSubmitted = true;
         scan.feedbackId = feedback._id;
@@ -118,7 +127,8 @@ export async function submitPublicFeedback(req, res, next) {
             data: {
                 feedbackId: feedback._id,
                 businessName: record.business.businessName,
-                googleReviewUrl: record.business.googleReviewUrl,
+                googleReviewUrl: rating >= 3 ? record.business.googleReviewUrl : "",
+                rating,
                 feedback: feedback.feedback
             }
         });

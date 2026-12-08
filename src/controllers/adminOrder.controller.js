@@ -8,15 +8,18 @@ const orderShippingStatus = { pending: "pending", processing: "processing", ship
 
 export async function getAdminOrders(req, res, next) {
     try {
-        const orders = await Order.find({ renewalOfOrderId: null })
+        const orders = await Order.find({ renewalOfOrderId: null, $or: [{ billingType: "recurring" }, { billingType: "one_time", paymentStatus: "paid" }] })
             .populate("userId", "name email phone")
             .populate("planId", "planName recurringPrice billingInterval")
             .populate("productId", "name slug")
-            .sort({ createdAt: -1 }).limit(250).lean();
+            .populate("packageId", "name slug")
+            .populate("lineItems.productId", "name slug")
+            .populate("lineItems.planId", "planName")
+            .sort({ createdAt: -1 }).limit(250);
         const ids = orders.map((order) => order._id);
         const shipments = await Shipment.find({ orderId: { $in: ids } }).lean();
         const shipmentByOrder = new Map(shipments.map((shipment) => [shipment.orderId.toString(), shipment]));
-        return res.status(200).json({ success: true, data: orders.map((order) => ({ ...order, shipment: shipmentByOrder.get(order._id.toString()) || null })) });
+        return res.status(200).json({ success: true, data: orders.map((order) => ({ ...order.toObject({ getters: true }), shipment: shipmentByOrder.get(order._id.toString()) || null })) });
     } catch (error) { next(error); }
 }
 

@@ -2,7 +2,7 @@ import Feedback from "../models/feedback.model.js";
 import Order from "../models/order.model.js";
 import Payment from "../models/payment.model.js";
 import Plan from "../models/plan.model.js";
-import Product from "../models/product.model.js";
+import Package from "../models/package.model.js";
 import ReviewCard from "../models/reviewCard.model.js";
 import ScanLog from "../models/scanLogs.model.js";
 import Subscription from "../models/subscription.model.js";
@@ -126,8 +126,8 @@ export async function getProductPlanHistory(req, res, next) {
         const productSlug = req.params.productSlug || "google-review-card";
         const currentOrder = await getOwnedProductOrder(req.user.id, productSlug);
         if (!currentOrder) return res.status(403).json({ success: false, message: "An active card subscription is required." });
-        const product = await Product.findOne({ slug: productSlug }).select("_id name");
-        const orders = await Order.find({ userId: req.user.id, productId: product._id }).select("_id orderNumber planId createdAt").sort({ createdAt: -1 });
+        const product = await Package.findOne({ slug: productSlug }).select("_id name");
+        const orders = await Order.find({ userId: req.user.id, packageId: product._id }).select("_id orderNumber planId createdAt").sort({ createdAt: -1 });
         const orderIds = orders.map((order) => order._id);
         const [plan, subscriptions, payments, currentSubscription] = await Promise.all([
             Plan.findById(currentOrder.planId).lean(),

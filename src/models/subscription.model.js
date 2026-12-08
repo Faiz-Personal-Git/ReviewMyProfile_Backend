@@ -53,6 +53,7 @@ const subscriptionSchema = new mongoose.Schema(
                 "authenticated",
                 "active",
                 "past_due",
+                "halted",
                 "paused",
                 "cancelled",
                 "expired"
@@ -88,6 +89,19 @@ const subscriptionSchema = new mongoose.Schema(
         cancelledAt: {
             type: Date,
             default: null
+        },
+        endedAt: {
+            type: Date,
+            default: null
+        },
+        lastWebhookAt: {
+            type: Date,
+            default: null
+        },
+        lastWebhookEvent: {
+            type: String,
+            trim: true,
+            default: ""
         }
     },
     {

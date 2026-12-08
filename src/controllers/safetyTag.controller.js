@@ -3,12 +3,12 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import QRCode from "qrcode";
+import { createShippingSnapshot, getShippingAddressForOrder } from "../services/shippingAddress.service.js";
 import sharp from "sharp";
 import { configuration } from "../config/configuration.js";
 import SafetyTag from "../models/safetyTag.model.js";
 import SafetyTagScan from "../models/safetyTagScan.model.js";
 import Shipment from "../models/shipment.model.js";
-import ShippingAddress from "../models/shippingAddress.model.js";
 import Subscription from "../models/subscription.model.js";
 import User from "../models/user.model.js";
 import { getOwnedProductOrder } from "./googleReviewDashboard.controller.js";
@@ -27,7 +27,6 @@ const profileFields = {
     luggage: ["ownerName", "contactNumber", "secondaryContactNumber", "emailAddress", "luggageType", "luggageColor", "luggageBrand", "identificationDetails", "additionalNotes"]
 };
 
-const shippingFields = ["fullName", "phone", "alternatePhone", "addressLine1", "addressLine2", "city", "state", "country", "postalCode"];
 const requiredShipping = ["fullName", "phone", "addressLine1", "city", "state", "postalCode"];
 const uploadDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../uploads/safety-tags");
 
@@ -54,6 +53,44 @@ function getTagType(req, res) {
     return type;
 }
 
+const safetySlugPattern = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+const reservedSafetySlugs = new Set(["signin", "signup", "dashboard", "safety", "review", "profile", "digital", "payment", "admin", "products", "family", "pet", "vehicle", "luggage"]);
+
+function safetyProfileUrl(type, slug) {
+    const clientUrl = (configuration.clientUrl || "http://localhost:5173").split(",")[0].replace(/\/$/, "");
+    return `${clientUrl}/${type}/${encodeURIComponent(slug)}`;
+}
+
+async function suggestSafetySlug(value, currentTagId) {
+    const base = String(value || "safety-tag").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 44) || "safety-tag";
+    let candidate = base;
+    let suffix = 2;
+    const excluded = currentTagId ? { _id: { $ne: currentTagId } } : {};
+    while (await SafetyTag.exists({ ...excluded, slug: candidate })) {
+        candidate = `${base.slice(0, 46 - String(suffix).length)}-${suffix}`;
+        suffix += 1;
+    }
+    return candidate;
+}
+
+export async function checkSafetyTagSlugAvailability(req, res, next) {
+    try {
+        const type = String(req.params.tagType || "").toLowerCase();
+        if (!new Set(["family", "pet", "vehicle", "luggage"]).has(type)) return res.status(404).json({ success: false, message: "Slug checks are only available for safety tag profiles." });
+        const { order, tag } = await getTagAndOrder(req.user.id, type);
+        if (!order || !tag) return res.status(403).json({ success: false, message: `An active ${tagTypes[type].name} subscription is required.` });
+        const slug = String(req.query.slug || "").trim().toLowerCase();
+        if (slug.length < 3 || slug.length > 50 || !safetySlugPattern.test(slug)) return res.status(200).json({ success: true, data: { available: false, reason: "format" } });
+        if (reservedSafetySlugs.has(slug)) return res.status(200).json({ success: true, data: { available: false, reason: "reserved" } });
+        const belongsToTag = tag.slug === slug;
+        const conflict = belongsToTag ? false : await SafetyTag.exists({ _id: { $ne: tag._id }, slug });
+        return res.status(200).json({ success: true, data: { available: !conflict, reason: conflict ? "taken" : "available", suggestion: conflict ? await suggestSafetySlug(slug, tag._id) : "" } });
+    } catch (error) {
+        if (error.code === 11000) return res.status(409).json({ success: false, message: "That safety tag URL was just claimed. Choose another slug and try again." });
+        next(error);
+    }
+}
+
 async function getTagAndOrder(userId, type) {
     const order = await getOwnedProductOrder(userId, tagTypes[type].slug);
     if (!order) return { order: null, tag: null };
@@ -77,9 +114,8 @@ export async function getSafetyTagDashboard(req, res, next) {
         if (!type) return;
         const { order, tag } = await getTagAndOrder(req.user.id, type);
         if (!order) return res.status(403).json({ success: false, message: `An active ${tagTypes[type].name} subscription is required.` });
-        const [user, shippingAddress, subscription, shipment] = await Promise.all([
+        const [user, subscription, shipment] = await Promise.all([
             User.findById(req.user.id).select("name email"),
-            tag.shippingAddressId ? ShippingAddress.findOne({ _id: tag.shippingAddressId, userId: req.user.id }) : order.shippingAddressId ? ShippingAddress.findOne({ _id: order.shippingAddressId, userId: req.user.id }) : null,
             Subscription.findOne({ orderId: order._id, userId: req.user.id }).sort({ createdAt: -1 }),
             Shipment.findOne({ orderId: order._id, userId: req.user.id }).select("courierName trackingNumber trackingUrl shipmentStatus shippedAt deliveredAt")
         ]);
@@ -88,7 +124,6 @@ export async function getSafetyTagDashboard(req, res, next) {
         return res.status(200).json({ success: true, data: {
             user, tag: tagData, type, typeName: tagTypes[type].name,
             order: { id: order._id, orderNumber: order.orderNumber, orderStatus: order.orderStatus, paymentStatus: order.paymentStatus, shippingStatus: order.shippingStatus, shipment },
-            shippingAddress,
             subscription: subscription ? { status: subscription.status, currentPeriodEnd: subscription.currentPeriodEnd, nextBillingDate: subscription.nextBillingDate } : null,
             profileReady: profileIsReady(tag, type)
         } });
@@ -146,6 +181,17 @@ export async function saveSafetyTagSetup(req, res, next) {
         const { order, tag } = await getTagAndOrder(req.user.id, type);
         if (!order) return res.status(403).json({ success: false, message: `An active ${tagTypes[type].name} subscription is required.` });
         const profile = req.body?.profile || {};
+        if (["family", "pet", "vehicle", "luggage"].includes(type)) {
+            const slug = typeof profile.slug === "string" ? profile.slug.trim().toLowerCase() : "";
+            if (slug.length < 3 || slug.length > 50 || !safetySlugPattern.test(slug)) return res.status(400).json({ success: false, message: "Profile slug is required. Use 3–50 lowercase letters, numbers, dots, or hyphens." });
+            if (reservedSafetySlugs.has(slug)) return res.status(400).json({ success: false, message: "That profile slug is reserved. Choose another one." });
+            const conflict = await SafetyTag.exists({ _id: { $ne: tag._id }, slug });
+            if (conflict) return res.status(409).json({ success: false, message: `That profile URL is already in use. Try ${await suggestSafetySlug(slug, tag._id)}.` });
+            tag.slug = slug;
+            const url = safetyProfileUrl(type, slug);
+            tag.qrCodeUrl = `${url}?source=qr`;
+            tag.destinationUrl = `${url}?source=nfc`;
+        }
         for (const field of profileFields[type]) {
             const value = typeof profile[field] === "string" ? profile[field].trim() : "";
             if (field === "emailAddress" && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return res.status(400).json({ success: false, message: "Enter a valid email address." });
@@ -159,27 +205,24 @@ export async function saveSafetyTagSetup(req, res, next) {
             if (previousPhoto !== photo && previousPhoto?.startsWith("/uploads/safety-tags/")) await unlink(path.join(uploadDirectory, path.basename(previousPhoto))).catch(() => {});
         }
         if (type === "vehicle" && !["call", "sms", "whatsapp", "email"].includes(tag.preferredContactMethod)) tag.preferredContactMethod = "call";
-
-        const shippingInput = req.body?.shipping || {};
-        const shipping = Object.fromEntries(shippingFields.map((field) => [field, String(shippingInput[field] || "").trim()]));
-        const hasShipping = shippingFields.filter((field) => field !== "country").some((field) => shipping[field]);
-        const missingShipping = requiredShipping.some((field) => !shipping[field]);
-        if (hasShipping && missingShipping) return res.status(400).json({ success: false, message: "Complete the required delivery address fields before saving." });
-        if (hasShipping && order.shippingStatus !== "pending") return res.status(409).json({ success: false, message: "Delivery details are locked after placing the tag order." });
-        let shippingAddress = null;
-        if (hasShipping) {
-            if (tag.shippingAddressId) shippingAddress = await ShippingAddress.findOneAndUpdate({ _id: tag.shippingAddressId, userId: req.user.id }, { $set: shipping }, { new: true, runValidators: true });
-            if (!shippingAddress && order.shippingAddressId) shippingAddress = await ShippingAddress.findOneAndUpdate({ _id: order.shippingAddressId, userId: req.user.id }, { $set: shipping }, { new: true, runValidators: true });
-            if (!shippingAddress) shippingAddress = await ShippingAddress.create({ ...shipping, userId: req.user.id, isDefault: true });
-            tag.shippingAddressId = shippingAddress._id;
-            order.shippingAddressId = shippingAddress._id;
-            await order.save();
-        } else if (tag.shippingAddressId) shippingAddress = await ShippingAddress.findOne({ _id: tag.shippingAddressId, userId: req.user.id });
+        if (profile.theme !== undefined) {
+            if (!["essential", "responder", "midnight"].includes(profile.theme)) return res.status(400).json({ success: false, message: "Choose an available safety profile template." });
+            tag.theme = profile.theme;
+        }
+        if (profile.themeColor !== undefined) {
+            const themeColor = String(profile.themeColor).toLowerCase();
+            if (!["#16834a", "#a3423b", "#425f93", "#827b70"].includes(themeColor)) return res.status(400).json({ success: false, message: "Choose an available safety profile color." });
+            tag.themeColor = themeColor;
+        }
 
         tag.status = profileIsReady(tag, type) ? "active" : "pending";
         await tag.save();
-        return res.status(200).json({ success: true, message: "Safety tag profile saved.", data: { tag, shippingAddress, profileReady: profileIsReady(tag, type) } });
-    } catch (error) { next(error); }
+        await SafetyTag.updateOne({ _id: tag._id }, { $unset: { previousSlugs: 1 } });
+        return res.status(200).json({ success: true, message: "Safety tag profile saved.", data: { tag, profileReady: profileIsReady(tag, type) } });
+    } catch (error) {
+        if (error.code === 11000) return res.status(409).json({ success: false, message: "That profile URL was just claimed. Choose another slug and try again." });
+        next(error);
+    }
 }
 
 export async function uploadSafetyTagPhoto(req, res, next) {
@@ -215,11 +258,12 @@ export async function placeSafetyTagOrder(req, res, next) {
         if (!order) return res.status(403).json({ success: false, message: `An active ${tagTypes[type].name} subscription is required.` });
         if (order.shippingStatus !== "pending" || ["processing", "completed"].includes(order.orderStatus)) return res.status(200).json({ success: true, message: "This safety tag order has already been placed.", data: { orderNumber: order.orderNumber, shippingStatus: order.shippingStatus } });
         if (!profileIsReady(tag, type)) return res.status(400).json({ success: false, message: "Fill in the required safety tag name and contact details first." });
-        const shippingAddress = tag.shippingAddressId ? await ShippingAddress.findOne({ _id: tag.shippingAddressId, userId: req.user.id }) : order.shippingAddressId ? await ShippingAddress.findOne({ _id: order.shippingAddressId, userId: req.user.id }) : null;
-        if (!shippingAddress || requiredShipping.some((field) => !shippingAddress[field])) return res.status(400).json({ success: false, message: "Complete and save your delivery details before placing the order." });
+        const shippingAddress = await getShippingAddressForOrder(req.user.id, order);
+        if (!shippingAddress || requiredShipping.some((field) => !shippingAddress[field])) return res.status(400).json({ success: false, message: "Add and save your shipping address in the Master Dashboard before placing the order." });
         order.orderStatus = "processing";
         order.shippingStatus = "processing";
-        order.shippingSnapshot = { fullName: shippingAddress.fullName, phone: shippingAddress.phone, addressLine1: shippingAddress.addressLine1, addressLine2: shippingAddress.addressLine2, city: shippingAddress.city, state: shippingAddress.state, country: shippingAddress.country, postalCode: shippingAddress.postalCode };
+        order.shippingAddressId = shippingAddress._id;
+        order.shippingSnapshot = createShippingSnapshot(shippingAddress);
         await order.save();
         return res.status(200).json({ success: true, message: "Your safety tag order has been placed.", data: { orderNumber: order.orderNumber, shippingStatus: order.shippingStatus } });
     } catch (error) { next(error); }
@@ -228,13 +272,14 @@ export async function placeSafetyTagOrder(req, res, next) {
 export async function getPublicSafetyTag(req, res, next) {
     try {
         const publicCode = String(req.params.publicCode || "").toLowerCase();
-        if (!/^[a-f\d]{16}$/.test(publicCode)) return res.status(404).json({ success: false, message: "This safety tag is unavailable." });
-        const tag = await SafetyTag.findOne({ publicCode, status: "active" }).lean();
+        const isLegacyCode = /^[a-f\d]{16}$/.test(publicCode);
+        if (!isLegacyCode && (!safetySlugPattern.test(publicCode) || publicCode.length > 50)) return res.status(404).json({ success: false, message: "This safety tag is unavailable." });
+        const tag = await SafetyTag.findOne({ status: "active", ...(isLegacyCode ? { publicCode } : { tagType: { $in: ["family", "pet", "vehicle", "luggage"] }, slug: publicCode }) });
         if (!tag) return res.status(404).json({ success: false, message: "This safety tag is unavailable." });
         const order = await getOwnedProductOrder(tag.userId, tag.productSlug);
         if (!order || !order._id.equals(tag.orderId)) return res.status(410).json({ success: true, data: { state: "subscription_ended", type: tag.tagType } });
         const { deviceType, browser } = getScanInfo(req);
         await SafetyTagScan.create({ tagId: tag._id, userId: tag.userId, productSlug: tag.productSlug, scanType: req.query.source === "nfc" ? "nfc" : "qr", sessionId: String(req.query.sessionId || "").slice(0, 100), deviceType, browser });
-        return res.status(200).json({ success: true, data: { state: "active", type: tag.tagType, typeName: tagTypes[tag.tagType].name, source: req.query.source === "nfc" ? "nfc" : "qr", tagCode: tag.tagCode, profilePhoto: tag.profilePhoto, profile: Object.fromEntries([...profileFields[tag.tagType], "profilePhoto"].map((field) => [field, tag[field]])) } });
+        return res.status(200).json({ success: true, data: { state: "active", type: tag.tagType, typeName: tagTypes[tag.tagType].name, source: req.query.source === "nfc" ? "nfc" : "qr", tagCode: tag.tagCode, profilePhoto: tag.profilePhoto, theme: tag.theme || "essential", themeColor: tag.themeColor || "#16834a", profile: Object.fromEntries([...profileFields[tag.tagType], "profilePhoto"].map((field) => [field, tag[field]])) } });
     } catch (error) { next(error); }
 }

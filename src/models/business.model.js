@@ -1,5 +1,6 @@
 
 import mongoose from "mongoose";
+import { protectContactData } from "../utils/contactDataEncryption.js";
 
 const businessSchema = new mongoose.Schema(
     {
@@ -76,6 +77,8 @@ const businessSchema = new mongoose.Schema(
         timestamps: true
     }
 );
+
+protectContactData(businessSchema);
 
 const Business = mongoose.model("Business", businessSchema);
 
