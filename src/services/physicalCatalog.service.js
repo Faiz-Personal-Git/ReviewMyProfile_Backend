@@ -1,5 +1,5 @@
 // Legacy catalog data is used only by the explicit seed script; live storefront reads MongoDB.
-import { products } from "../../../src/common/productSeedData.js";
+import { products } from "../data/productSeedData.js";
 import Order from "../models/order.model.js";
 import Plan from "../models/plan.model.js";
 import PurchaseIntent from "../models/purchaseIntent.model.js";
