@@ -22,6 +22,8 @@ const shippingAddressSchema = new mongoose.Schema(
             trim: true
         },
 
+        phoneCountryCode: { type: String, trim: true, default: "+91", maxlength: 128 },
+
         email: {
             type: String,
             trim: true,
@@ -35,6 +37,8 @@ const shippingAddressSchema = new mongoose.Schema(
             trim: true,
             default: ""
         },
+
+        alternatePhoneCountryCode: { type: String, trim: true, default: "+91", maxlength: 128 },
 
         addressLine1: {
             type: String,

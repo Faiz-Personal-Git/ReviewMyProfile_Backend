@@ -21,10 +21,10 @@ const tagTypes = {
 };
 
 const profileFields = {
-    family: ["fullName", "emergencyContactName", "emergencyContactNumber", "secondaryEmergencyContactName", "secondaryEmergencyContactNumber", "bloodGroup", "medicalConditions", "allergies", "currentMedications", "importantMedicalInformation", "additionalNotes"],
-    pet: ["petName", "petType", "breed", "ageOrDateOfBirth", "gender", "ownerName", "ownerContactNumber", "secondaryContactNumber", "medicalConditions", "allergies", "vaccinationInformation", "additionalNotes"],
-    vehicle: ["vehicleType", "vehicleRegistrationNumber", "vehicleBrand", "vehicleModel", "vehicleColor", "ownerName", "emergencyContactNumber", "preferredContactMethod", "additionalNotes"],
-    luggage: ["ownerName", "contactNumber", "secondaryContactNumber", "emailAddress", "luggageType", "luggageColor", "luggageBrand", "identificationDetails", "additionalNotes"]
+    family: ["fullName", "emergencyContactName", "emergencyContactNumber", "emergencyContactNumberCountryCode", "secondaryEmergencyContactName", "secondaryEmergencyContactNumber", "secondaryEmergencyContactNumberCountryCode", "bloodGroup", "medicalConditions", "allergies", "currentMedications", "importantMedicalInformation", "additionalNotes"],
+    pet: ["petName", "petType", "breed", "ageOrDateOfBirth", "gender", "ownerName", "ownerContactNumber", "ownerContactNumberCountryCode", "secondaryContactNumber", "secondaryContactNumberCountryCode", "medicalConditions", "allergies", "vaccinationInformation", "additionalNotes"],
+    vehicle: ["vehicleType", "vehicleRegistrationNumber", "vehicleBrand", "vehicleModel", "vehicleColor", "ownerName", "emergencyContactNumber", "emergencyContactNumberCountryCode", "preferredContactMethod", "additionalNotes"],
+    luggage: ["ownerName", "contactNumber", "contactNumberCountryCode", "secondaryContactNumber", "secondaryContactNumberCountryCode", "emailAddress", "luggageType", "luggageColor", "luggageBrand", "identificationDetails", "additionalNotes"]
 };
 
 const requiredShipping = ["fullName", "phone", "addressLine1", "city", "state", "postalCode"];
@@ -193,7 +193,10 @@ export async function saveSafetyTagSetup(req, res, next) {
             tag.destinationUrl = `${url}?source=nfc`;
         }
         for (const field of profileFields[type]) {
-            const value = typeof profile[field] === "string" ? profile[field].trim() : "";
+            const isCountryCode = field.endsWith("CountryCode");
+            const value = typeof profile[field] === "string" ? (isCountryCode ? `+${profile[field].replace(/\D/g, "")}` : field.toLowerCase().includes("number") ? profile[field].replace(/\D/g, "") : profile[field].trim()) : "";
+            if (isCountryCode && value && !/^\+\d{1,4}$/.test(value)) return res.status(400).json({ success: false, message: "Choose a valid phone country code." });
+            if (!isCountryCode && /(?:number|phone)$/i.test(field) && value && !/^\d{4,15}$/.test(value)) return res.status(400).json({ success: false, message: "Phone fields accept digits only and require 4 to 15 digits." });
             if (field === "emailAddress" && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return res.status(400).json({ success: false, message: "Enter a valid email address." });
             tag[field] = value;
         }

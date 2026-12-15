@@ -10,7 +10,8 @@ export async function getShippingAddressForOrder(userId, order) {
 export function createShippingSnapshot(address) {
     return {
         fullName: address.fullName,
-        phone: address.phone,
+        phone: `${address.phoneCountryCode || "+91"}${address.phone}`,
+        phoneCountryCode: address.phoneCountryCode || "+91",
         email: address.email || "",
         addressLine1: address.addressLine1,
         addressLine2: address.addressLine2,

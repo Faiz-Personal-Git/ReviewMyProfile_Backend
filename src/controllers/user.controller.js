@@ -9,7 +9,7 @@ import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 // CREATE USER
 export const createUser = async (req, res, next) => {
     try {
-        const { name, email, phone, password, purchaseToken } = req.body;
+        const { name, email, phone, phoneCountryCode = "+91", password, purchaseToken } = req.body;
 
         if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim() || typeof phone !== "string" || !phone.trim() || !password) {
             return res.status(400).json({
@@ -26,12 +26,14 @@ export const createUser = async (req, res, next) => {
         }
 
         const normalizedEmail = email.toLowerCase().trim();
-        const normalizedPhone = normalizePhoneNumber(phone);
+        const nationalPhone = String(phone || "").replace(/\D/g, "");
+        const normalizedCountryCode = `+${String(phoneCountryCode || "").replace(/\D/g, "")}`;
+        const normalizedPhone = normalizePhoneNumber(`${normalizedCountryCode}${nationalPhone}`);
 
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
             return res.status(400).json({ success: false, message: "Enter a valid email address." });
         }
-        if (!/^\+?\d{7,15}$/.test(normalizedPhone)) {
+        if (!/^\+\d{1,4}$/.test(normalizedCountryCode) || !/^\+\d{7,15}$/.test(normalizedPhone)) {
             return res.status(400).json({ success: false, message: "Enter a valid phone number with 7 to 15 digits." });
         }
 
@@ -63,7 +65,8 @@ export const createUser = async (req, res, next) => {
         const user = await User.create({
             name: name.trim(),
             email: normalizedEmail,
-            phone: phone.trim(),
+            phone: nationalPhone,
+            phoneCountryCode: normalizedCountryCode,
             password: hashedPassword
         });
 

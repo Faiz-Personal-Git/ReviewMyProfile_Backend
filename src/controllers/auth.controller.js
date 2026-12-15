@@ -1,7 +1,162 @@
 import bcrypt from "bcryptjs";
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import User from "../models/user.model.js";
 import { generateAccessToken } from "../utils/generateToken.js";
 import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
+import { sendEmail } from "../services/email.service.js";
+import { passwordResetTemplate } from "../templates/email/passwordReset.template.js";
+import { signInOtpTemplate } from "../templates/email/signInOtp.template.js";
+
+const otpLifetimeMs = 10 * 60 * 1000;
+const otpResendDelayMs = 60 * 1000;
+const otpMaxAttempts = 5;
+
+function getSignInIdentifier(body = {}) {
+    const identifier = String(body.identifier ?? body.email ?? body.phone ?? "").trim();
+    if (!identifier) return { error: "Enter your email or phone number." };
+    if (identifier.includes("@")) {
+        const email = identifier.toLowerCase();
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? { email } : { error: "Enter a valid email address." };
+    }
+    const phone = normalizePhoneNumber(identifier);
+    return /^\+?\d{7,15}$/.test(phone) ? { phone } : { error: "Enter a valid phone number." };
+}
+
+async function findSignInUser(identifier, options = {}) {
+    return identifier.email
+        ? User.findByEmail(identifier.email, options)
+        : User.findByPhone(identifier.phone, options);
+}
+
+function otpHash(userId, code) {
+    const secret = process.env.JWT_SECRET?.trim();
+    if (!secret) throw new Error("JWT_SECRET must be configured before sign-in codes can be used.");
+    return createHmac("sha256", secret)
+        .update(`${userId}:${code}`)
+        .digest("hex");
+}
+
+function safeHashEquals(left, right) {
+    if (typeof left !== "string" || typeof right !== "string" || !/^[a-f\d]{64}$/i.test(left) || !/^[a-f\d]{64}$/i.test(right)) return false;
+    return timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
+}
+
+function createSignInSession(user) {
+    return {
+        user: {
+            id: user._id,
+            name: user.name,
+            profilePhoto: user.profilePhoto || "",
+            phoneCountryCode: user.phoneCountryCode || "+91",
+            email: user.email,
+            role: user.role,
+            accountType: user.accountType,
+            parentBusinessOwnerId: user.parentBusinessOwnerId
+        },
+        accessToken: generateAccessToken(user),
+        tokenType: "Bearer",
+        expiresIn: process.env.JWT_EXPIRES_IN || "15m"
+    };
+}
+
+function passwordResetUrl(token) {
+    const configuredUrl = process.env.PASSWORD_RESET_URL?.trim();
+    if (configuredUrl) return `${configuredUrl.replace(/\/+$/, "")}/${encodeURIComponent(token)}`;
+
+    const frontendUrl = process.env.CLIENT_URL?.split(",")[0]?.trim() || "http://localhost:5173";
+    return `${frontendUrl.replace(/\/+$/, "")}/reset-password/${encodeURIComponent(token)}`;
+}
+
+export const requestPasswordReset = async (req, res, next) => {
+    try {
+        const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address." });
+        }
+
+        const user = await User.findByEmail(email);
+        if (!user) {
+            return res.status(404).json({ success: false, message: "No account exists with this email address." });
+        }
+        if (!user.isActive) {
+            return res.status(403).json({ success: false, message: "This account is inactive. Please contact support." });
+        }
+        if (!process.env.RESEND_API_KEY) {
+            return res.status(503).json({ success: false, message: "Password reset email is not configured yet." });
+        }
+
+        const token = randomBytes(32).toString("hex");
+        const tokenHash = createHash("sha256").update(token).digest("hex");
+        user.passwordResetTokenHash = tokenHash;
+        user.passwordResetExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
+        await user.save();
+
+        try {
+            await sendEmail({
+                to: email,
+                ...passwordResetTemplate({ name: user.name, resetUrl: passwordResetUrl(token) })
+            });
+        } catch (emailError) {
+            await User.updateOne(
+                { _id: user._id, passwordResetTokenHash: tokenHash },
+                { $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } }
+            );
+            throw emailError;
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: `Password reset link sent to ${email}.`
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const validatePasswordResetToken = async (req, res, next) => {
+    try {
+        const token = typeof req.body?.token === "string" ? req.body.token : "";
+        if (!/^[a-f\d]{64}$/i.test(token)) {
+            return res.status(400).json({ success: false, message: "This password reset link is invalid or expired." });
+        }
+
+        const tokenHash = createHash("sha256").update(token).digest("hex");
+        const isValid = await User.exists({ passwordResetTokenHash: tokenHash, passwordResetExpiresAt: { $gt: new Date() }, isActive: true });
+        if (!isValid) return res.status(400).json({ success: false, message: "This password reset link is invalid or expired." });
+
+        return res.status(200).json({ success: true, data: { valid: true } });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const resetPassword = async (req, res, next) => {
+    try {
+        const token = typeof req.body?.token === "string" ? req.body.token : "";
+        const password = req.body?.password;
+        if (!/^[a-f\d]{64}$/i.test(token)) {
+            return res.status(400).json({ success: false, message: "This password reset link is invalid or expired." });
+        }
+        if (typeof password !== "string" || password.length < 8) {
+            return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+        }
+
+        const tokenHash = createHash("sha256").update(token).digest("hex");
+        const hashedPassword = await bcrypt.hash(password, 12);
+        const result = await User.updateOne(
+            { passwordResetTokenHash: tokenHash, passwordResetExpiresAt: { $gt: new Date() }, isActive: true },
+            { $set: { password: hashedPassword }, $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } }
+        );
+
+        if (result.modifiedCount !== 1) {
+            return res.status(400).json({ success: false, message: "This password reset link is invalid or expired." });
+        }
+
+        return res.status(200).json({ success: true, message: "Password updated. Sign in with your new password." });
+    } catch (error) {
+        next(error);
+    }
+};
 
 // SIGN IN
 export const signIn = async (req, res, next) => {
@@ -66,26 +221,83 @@ export const signIn = async (req, res, next) => {
             await user.save();
         }
 
-        const accessToken = generateAccessToken(user);
-
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             message: "Sign in successful",
-            data: {
-                user: {
-                    id: user._id,
-                    name: user.name,
-                    email: user.email,
-                    role: user.role,
-                    accountType: user.accountType,
-                    parentBusinessOwnerId: user.parentBusinessOwnerId
-                },
-                accessToken,
-                tokenType: "Bearer",
-                expiresIn: process.env.JWT_EXPIRES_IN || "15m"
-            }
+            data: createSignInSession(user)
         });
+    } catch (error) {
+        next(error);
+    }
+};
 
+export const requestSignInOtp = async (req, res, next) => {
+    try {
+        if (!process.env.RESEND_API_KEY?.trim()) return res.status(503).json({ success: false, message: "Email sign-in codes are not configured yet." });
+        const identifier = getSignInIdentifier(req.body || {});
+        if (identifier.error) return res.status(400).json({ success: false, message: identifier.error });
+        if (!identifier.email) return res.status(400).json({ success: false, message: "One-time sign-in codes are sent to email. Enter your email address." });
+
+        const user = await findSignInUser(identifier, { includeSignInOtp: true });
+        if (!user) return res.status(404).json({ success: false, message: "No account was found with this email address." });
+        if (!user.isActive) return res.status(403).json({ success: false, message: "This account is inactive. Please contact support." });
+
+        const lastSentAt = user.signInOtpLastSentAt ? new Date(user.signInOtpLastSentAt).getTime() : 0;
+        if (Date.now() - lastSentAt < otpResendDelayMs) return res.status(429).json({ success: false, message: "Please wait before requesting another sign-in code." });
+
+        const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+        user.signInOtpHash = otpHash(user._id, code);
+        user.signInOtpExpiresAt = new Date(Date.now() + otpLifetimeMs);
+        user.signInOtpAttempts = 0;
+        user.signInOtpLastSentAt = new Date();
+        await user.save();
+
+        try {
+            await sendEmail({ to: user.email, ...signInOtpTemplate({ name: user.name, code }) });
+        } catch (emailError) {
+            user.signInOtpHash = undefined;
+            user.signInOtpExpiresAt = undefined;
+            user.signInOtpAttempts = 0;
+            await user.save();
+            throw emailError;
+        }
+
+        return res.status(200).json({ success: true, message: "A one-time sign-in code was sent to your email." });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const verifySignInOtp = async (req, res, next) => {
+    try {
+        const identifier = getSignInIdentifier(req.body || {});
+        const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+        if (identifier.error) return res.status(400).json({ success: false, message: identifier.error });
+        if (!identifier.email) return res.status(400).json({ success: false, message: "One-time sign-in codes are sent to email. Enter your email address." });
+        if (!/^\d{6}$/.test(code)) return res.status(400).json({ success: false, message: "Enter the six-digit code from your email." });
+
+        const user = await findSignInUser(identifier, { includeSignInOtp: true });
+        const invalidMessage = "That sign-in code is invalid or expired. Request a new code and try again.";
+        if (!user || !user.signInOtpHash || !user.signInOtpExpiresAt || user.signInOtpAttempts >= otpMaxAttempts) {
+            return res.status(401).json({ success: false, message: invalidMessage });
+        }
+        if (new Date(user.signInOtpExpiresAt).getTime() <= Date.now()) {
+            await User.updateOne({ _id: user._id, signInOtpHash: user.signInOtpHash }, { $unset: { signInOtpHash: 1, signInOtpExpiresAt: 1 }, $set: { signInOtpAttempts: 0 } });
+            return res.status(401).json({ success: false, message: invalidMessage });
+        }
+        if (!safeHashEquals(user.signInOtpHash, otpHash(user._id, code))) {
+            await User.updateOne({ _id: user._id, signInOtpHash: user.signInOtpHash, signInOtpAttempts: { $lt: otpMaxAttempts } }, { $inc: { signInOtpAttempts: 1 } });
+            await User.updateOne({ _id: user._id, signInOtpHash: user.signInOtpHash, signInOtpAttempts: { $gte: otpMaxAttempts } }, { $unset: { signInOtpHash: 1, signInOtpExpiresAt: 1 }, $set: { signInOtpAttempts: 0 } });
+            return res.status(401).json({ success: false, message: invalidMessage });
+        }
+        if (!user.isActive) return res.status(403).json({ success: false, message: "Your account is inactive. Please contact support." });
+
+        const consumed = await User.updateOne(
+            { _id: user._id, signInOtpHash: user.signInOtpHash, signInOtpExpiresAt: { $gt: new Date() }, signInOtpAttempts: { $lt: otpMaxAttempts }, isActive: true },
+            { $unset: { signInOtpHash: 1, signInOtpExpiresAt: 1, signInOtpLastSentAt: 1 }, $set: { signInOtpAttempts: 0 } }
+        );
+        if (consumed.modifiedCount !== 1) return res.status(401).json({ success: false, message: invalidMessage });
+        return res.status(200).json({ success: true, message: "Sign in successful", data: createSignInSession(user) });
     } catch (error) {
         next(error);
     }

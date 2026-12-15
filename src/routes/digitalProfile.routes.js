@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { authenticate } from "../middlewares/auth.middleware.js";
-import { checkBusinessCompanySlugAvailability, checkDigitalProfileSlugAvailability, createBusinessTeamMember, getBusinessTeam, getDigitalProfileDashboard, getDigitalProfileInsights, saveDigitalProfile, setBusinessTeamMemberStatus, uploadBusinessDocument, uploadDigitalProfileMedia, uploadProfessionalResume } from "../controllers/digitalProfile.controller.js";
+import { checkBusinessCompanySlugAvailability, checkDigitalProfileSlugAvailability, createBusinessTeamMember, getBusinessTeam, getDigitalProfileDashboard, getDigitalProfileInsights, getDigitalProfileLeads, saveDigitalProfile, setBusinessTeamMemberStatus, uploadBusinessDocument, uploadDigitalProfileMedia, uploadProfessionalResume } from "../controllers/digitalProfile.controller.js";
 import { receiveBusinessDocumentUpload, receiveResumeUpload, receiveSafetyTagPhotoUpload } from "../middlewares/logoUpload.middleware.js";
 
 const router = Router();
@@ -9,6 +9,7 @@ router.get("/:productSlug/dashboard", getDigitalProfileDashboard);
 router.get("/:productSlug/slug-availability", checkDigitalProfileSlugAvailability);
 router.get("/:productSlug/company-slug-availability", checkBusinessCompanySlugAvailability);
 router.get("/:productSlug/insights", getDigitalProfileInsights);
+router.get("/:productSlug/leads", getDigitalProfileLeads);
 router.put("/:productSlug/profile", saveDigitalProfile);
 router.post("/:productSlug/media", receiveSafetyTagPhotoUpload, uploadDigitalProfileMedia);
 router.post("/:productSlug/resume", receiveResumeUpload, uploadProfessionalResume);

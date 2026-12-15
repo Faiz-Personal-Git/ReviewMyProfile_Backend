@@ -123,9 +123,13 @@ app.use("/api/v1/social-media", routes.socialMediaRoutes);
 app.use("/api/v1/safety-tags", routes.safetyTagRoutes);
 app.use("/api/v1/profile-cards", routes.digitalProfileRoutes);
 app.use("/api/v1/public", routes.publicReviewRoutes);
+app.use("/api/v1/public/blogs", routes.blogRoutes);
 app.use("/api/v1/admin/orders", routes.adminOrderRoutes);
 app.use("/api/v1/admin/contact-data", routes.adminContactDataRoutes);
 app.use("/api/v1/admin/products", routes.adminProductRoutes);
+app.use("/api/v1/admin/blogs", routes.adminBlogRoutes);
+app.use("/api/v1/admin/dashboard", routes.adminDashboardRoutes);
+app.use("/api/v1/newsletter", routes.newsletterRoutes);
 
 
 // ERROR HANDLING

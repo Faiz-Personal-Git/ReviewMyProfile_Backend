@@ -7,6 +7,7 @@ const digitalProfileEventSchema = new mongoose.Schema({
     eventKey: { type: String, trim: true, default: "", maxlength: 160 },
     sessionId: { type: String, trim: true, default: "" },
     country: { type: String, trim: true, default: "Unknown", maxlength: 80 },
+    city: { type: String, trim: true, default: "Unknown", maxlength: 100 },
     occurredAt: { type: Date, default: Date.now, index: true }
 }, { timestamps: true });
 

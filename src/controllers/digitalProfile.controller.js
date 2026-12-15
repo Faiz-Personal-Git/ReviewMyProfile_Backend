@@ -17,6 +17,7 @@ import Package from "../models/package.model.js";
 import Subscription from "../models/subscription.model.js";
 import User from "../models/user.model.js";
 import { configuration } from "../config/configuration.js";
+import { verifyTurnstileToken } from "../services/turnstile.service.js";
 import { getOwnedProductOrder } from "./googleReviewDashboard.controller.js";
 
 const productKinds = {
@@ -31,7 +32,7 @@ const allowedThemes = {
 };
 const allowedProfileColors = ["#788879", "#ffffff", "#252b29", "#a3423b", "#32765a", "#425f93"];
 const profileFields = new Set([
-    "displayName", "profilePhoto", "coverPhoto", "headline", "bio", "about", "contact", "contactEmail", "contactPhone", "website", "location",
+    "displayName", "profilePhoto", "coverPhoto", "headline", "bio", "about", "contact", "contactEmail", "contactPhone", "contactPhoneCountryCode", "website", "location",
     "socialLinks", "customLinks", "ctas", "gallery", "videos", "embeds", "files", "services", "faqs", "testimonials", "customFields", "products",
     "openingHours", "bookingUrl", "socialPosts", "emailSignature", "tagActions", "reviewCollectionEnabled", "reviewUrl", "leadCaptureEnabled", "language", "languages", "theme",
     "slug", "themeColor", "experience", "education", "skills", "certifications", "resumeUrl", "resumeFileName", "portfolio", "niche", "audience", "collaborationEmail", "companyName",
@@ -41,7 +42,7 @@ const companyFields = new Set([
     "companyName", "slug", "logo", "coverImages", "tagline", "about", "description", "services", "products", "gallery", "videos", "articles", "testimonials", "contact",
     "location", "openingHours", "socialLinks", "customLinks", "ctas", "bookingUrl", "embeds", "faqs", "documents", "theme"
 ]);
-const businessUserFields = new Set(["displayName", "slug", "designation", "dateOfBirth", "gender", "contactEmail", "contactPhone", "profilePhoto", "bio", "medicalInfo", "experience", "education", "certifications"]);
+const businessUserFields = new Set(["displayName", "slug", "designation", "dateOfBirth", "gender", "contactEmail", "contactPhone", "contactPhoneCountryCode", "profilePhoto", "bio", "medicalInfo", "experience", "education", "certifications"]);
 const businessDocumentTypes = new Set(["Company Profile / Brochure", "Pitch Deck / Investor Deck", "Product Catalog", "Portfolio", "Resume / CV (PDF)", "Client Testimonials", "Service Menu / Rate Card", "Awards & Recognition", "Work Samples / Case Studies", "Training Certificates", "Recommendation Letters", "GST Certificate", "ISO / Compliance Certificates", "User Manuals", "Others"]);
 const businessDocumentMimeByExtension = {
     ".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -60,6 +61,17 @@ function safeObject(input, allowed, maxLength = 180000) {
     }
     if (Buffer.byteLength(JSON.stringify(clean)) > maxLength) return null;
     return clean;
+}
+
+function normalizePhonePair(container, numberKey, codeKey, required = false) {
+    if (!container || typeof container !== "object" || container[numberKey] === undefined && container[codeKey] === undefined) return "";
+    const number = String(container[numberKey] || "");
+    const code = String(container[codeKey] || "+91");
+    if (number && !/^\d{4,15}$/.test(number)) return "Phone numbers can contain digits only (4–15 digits).";
+    if ((required || number) && !/^\+\d{1,4}$/.test(code)) return "Choose a valid phone country code.";
+    container[numberKey] = number;
+    container[codeKey] = code;
+    return "";
 }
 
 function createSlug(value) {
@@ -197,6 +209,34 @@ export async function getDigitalProfileDashboard(req, res, next) {
     } catch (error) { next(error); }
 }
 
+export async function getDigitalProfileLeads(req, res, next) {
+    try {
+        const context = await loadOwnedContext(req, res);
+        if (!context) return;
+
+        const requestedPage = Number.parseInt(req.query.page, 10);
+        const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+        const limit = 25;
+        const filter = { profileId: context.profile._id, userId: context.user._id };
+        const [leads, total] = await Promise.all([
+            DigitalProfileLead.find(filter)
+                .sort({ createdAt: -1, _id: -1 })
+                .skip((page - 1) * limit)
+                .limit(limit)
+                .select("name phone email message leadType country createdAt"),
+            DigitalProfileLead.countDocuments(filter)
+        ]);
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                leads,
+                pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) }
+            }
+        });
+    } catch (error) { next(error); }
+}
+
 export async function checkDigitalProfileSlugAvailability(req, res, next) {
     try {
         const context = await loadOwnedContext(req, res);
@@ -233,6 +273,12 @@ export async function saveDigitalProfile(req, res, next) {
         if (!context) return;
         const profileInput = safeObject(req.body?.profile, profileFields);
         if (!profileInput) return res.status(400).json({ success: false, message: "Profile content is too large. Reduce large text or media lists and save again." });
+        const profilePhoneError = normalizePhonePair(profileInput, "contactPhone", "contactPhoneCountryCode");
+        if (profilePhoneError) return res.status(400).json({ success: false, message: profilePhoneError });
+        for (const experience of profileInput.experience || []) {
+            const phoneError = normalizePhonePair(experience, "phone", "phoneCountryCode");
+            if (phoneError) return res.status(400).json({ success: false, message: phoneError });
+        }
         for (const key of ["socialLinks", "customLinks", "ctas", "gallery", "videos", "embeds", "files", "services", "faqs", "testimonials", "customFields", "products", "openingHours", "socialPosts", "experience", "education", "skills", "certifications", "portfolio", "tagActions", "languages"]) {
             if (profileInput[key] !== undefined && !Array.isArray(profileInput[key])) return res.status(400).json({ success: false, message: `${key} must be a list. Check the JSON format before saving.` });
         }
@@ -289,6 +335,8 @@ export async function saveDigitalProfile(req, res, next) {
             companyInput.slug = requestedCompanySlug;
             for (const key of ["coverImages", "services", "products", "gallery", "videos", "articles", "testimonials", "openingHours", "socialLinks", "customLinks", "ctas", "embeds", "faqs", "documents"]) if (companyInput[key] !== undefined && !Array.isArray(companyInput[key])) return res.status(400).json({ success: false, message: `${key} must be a list.` });
             for (const key of ["contact", "location"]) if (companyInput[key] !== undefined && (!companyInput[key] || typeof companyInput[key] !== "object" || Array.isArray(companyInput[key]))) return res.status(400).json({ success: false, message: `${key} must be a JSON object.` });
+            const companyPhoneError = normalizePhonePair(companyInput.contact, "phone", "phoneCountryCode");
+            if (companyPhoneError) return res.status(400).json({ success: false, message: companyPhoneError });
             if (company.slug !== requestedCompanySlug && !company.previousSlugs.includes(company.slug)) company.previousSlugs.push(company.slug);
             company.previousSlugs = company.previousSlugs.slice(-20);
             Object.assign(company, companyInput);
@@ -421,11 +469,12 @@ export async function getBusinessTeam(req, res, next) {
         const { company } = await getOrCreateProfile(owner, order, "business-profile");
         const members = await BusinessTeamMember.find({ ownerUserId: req.user.id, companyId: company._id }).populate("employeeUserId", "name email isActive").populate("profileId", "slug status data").sort({ createdAt: -1 });
         const output = await Promise.all(members.map(async (member) => {
+            const memberData = member.toObject();
             const [memberOrder, subscription] = await Promise.all([
                 Order.findOne({ userId: member.employeeUserId?._id, packageId: order.packageId }).sort({ createdAt: -1 }).select("_id orderNumber"),
                 Subscription.findOne({ userId: req.user.id, beneficiaryUserId: member.employeeUserId?._id, status: { $in: ["active", "authenticated", "created", "past_due", "halted", "paused"] } }).sort({ createdAt: -1 }).populate("planId", "recurringPrice billingInterval")
             ]);
-            return { ...member, subscription: subscription ? { id: subscription._id, status: subscription.status, cancelAtPeriodEnd: subscription.cancelAtPeriodEnd, currentPeriodEnd: subscription.currentPeriodEnd, price: subscription.planId?.recurringPrice || 99, interval: subscription.planId?.billingInterval || "monthly" } : null, orderId: memberOrder?._id };
+            return { ...memberData, subscription: subscription ? { id: subscription._id, status: subscription.status, cancelAtPeriodEnd: subscription.cancelAtPeriodEnd, currentPeriodEnd: subscription.currentPeriodEnd, price: subscription.planId?.recurringPrice || 99, interval: subscription.planId?.billingInterval || "monthly" } : null, orderId: memberOrder?._id };
         }));
         return res.status(200).json({ success: true, data: { company, members: output } });
     } catch (error) { next(error); }
@@ -470,6 +519,12 @@ function getCountry(req) {
     return String(req.get("cf-ipcountry") || req.get("x-vercel-ip-country") || "Unknown").slice(0, 80);
 }
 
+function getCity(req) {
+    const rawCity = req.get("cf-ipcity") || req.get("x-vercel-ip-city") || req.get("x-appengine-city") || "Unknown";
+    try { return decodeURIComponent(String(rawCity)).replaceAll("+", " ").trim().slice(0, 100) || "Unknown"; }
+    catch { return String(rawCity).replaceAll("+", " ").trim().slice(0, 100) || "Unknown"; }
+}
+
 function getDevice(req) {
     const ua = req.get("user-agent") || "";
     return /ipad|tablet/i.test(ua) ? "tablet" : /mobile|android|iphone|ipod/i.test(ua) ? "mobile" : ua ? "desktop" : "unknown";
@@ -496,7 +551,7 @@ export async function getPublicDigitalProfile(req, res, next) {
         if (!profile || !user) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         const source = req.query.source === "nfc" ? "nfc" : req.query.source === "qr" ? "qr" : "link";
         const sessionId = String(req.query.sessionId || "").slice(0, 100);
-        await DigitalProfileScan.create({ profileId: profile._id, userId: profile.userId, source, sessionId, country: getCountry(req), deviceType: getDevice(req) });
+        await DigitalProfileScan.create({ profileId: profile._id, userId: profile.userId, source, sessionId, country: getCountry(req), city: getCity(req), deviceType: getDevice(req) });
         const profileData = profile.productSlug === "business-profile" ? { ...(profile.data || {}), ...(user.businessProfile || {}), slug: profile.slug } : profile.data;
         const teamRecords = company ? await BusinessTeamMember.find({ companyId: company._id, status: "active" }).populate("employeeUserId", "businessProfile").populate("profileId", "slug status") : [];
         const publicTeam = teamRecords.filter((member) => member.profileId?.status === "active" && member.employeeUserId?.businessProfile).map((member) => ({ displayName: member.employeeUserId.businessProfile.displayName || "Team member", designation: member.designation || member.employeeUserId.businessProfile.designation || "", profilePhoto: member.employeeUserId.businessProfile.profilePhoto || "", slug: member.profileId.slug }));
@@ -511,7 +566,7 @@ export async function trackPublicDigitalProfileEvent(req, res, next) {
         if (!profile) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         const eventType = String(req.body?.eventType || "");
         if (!["link_click", "cta_click", "vcard_download", "save"].includes(eventType)) return res.status(400).json({ success: false, message: "Choose a valid profile action." });
-        await DigitalProfileEvent.create({ profileId: profile._id, userId: profile.userId, eventType, eventKey: String(req.body?.eventKey || "").slice(0, 160), sessionId: String(req.body?.sessionId || "").slice(0, 100), country: getCountry(req) });
+        await DigitalProfileEvent.create({ profileId: profile._id, userId: profile.userId, eventType, eventKey: String(req.body?.eventKey || "").slice(0, 160), sessionId: String(req.body?.sessionId || "").slice(0, 100), country: getCountry(req), city: getCity(req) });
         return res.status(200).json({ success: true });
     } catch (error) { next(error); }
 }
@@ -522,12 +577,17 @@ export async function captureDigitalProfileLead(req, res, next) {
         if (ended) return res.status(410).json({ success: false, message: "This profile is no longer active." });
         if (!profile) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
-        const phone = typeof req.body?.phone === "string" ? req.body.phone.trim() : "";
+        const phone = typeof req.body?.phone === "string" ? req.body.phone.replace(/\D/g, "") : "";
+        const phoneCountryCode = `+${String(req.body?.phoneCountryCode || "+91").replace(/\D/g, "")}`;
         const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
         const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
-        if (!name || !phone || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !message) return res.status(400).json({ success: false, message: "Enter your name, phone, a valid email address, and message." });
-        await DigitalProfileLead.create({ profileId: profile._id, userId: profile.userId, name: name.slice(0, 120), phone: phone.slice(0, 30), email: email.slice(0, 254), message: message.slice(0, 2000), leadType: 1, country: getCountry(req) });
-        await DigitalProfileEvent.create({ profileId: profile._id, userId: profile.userId, eventType: "lead", country: getCountry(req) });
+        if (!name || !/^\d{4,15}$/.test(phone) || !/^\+\d{1,4}$/.test(phoneCountryCode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !message) return res.status(400).json({ success: false, message: "Enter your name, a valid phone number and country code, email, and message." });
+        const captcha = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
+        if (!captcha.configured) return res.status(503).json({ success: false, message: "Human verification is not configured on this server." });
+        if (captcha.unavailable) return res.status(503).json({ success: false, message: "Human verification is temporarily unavailable. Please try again." });
+        if (!captcha.success) return res.status(400).json({ success: false, message: "Please complete the human verification check and try again." });
+        await DigitalProfileLead.create({ profileId: profile._id, userId: profile.userId, name: name.slice(0, 120), phone: phone.slice(0, 30), phoneCountryCode, email: email.slice(0, 254), message: message.slice(0, 2000), leadType: 1, country: getCountry(req) });
+        await DigitalProfileEvent.create({ profileId: profile._id, userId: profile.userId, eventType: "lead", country: getCountry(req), city: getCity(req) });
         return res.status(201).json({ success: true, message: "Thanks — your message has been sent." });
     } catch (error) { next(error); }
 }

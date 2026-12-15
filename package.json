@@ -10,7 +10,6 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "encrypt:contact-data": "node src/scripts/encryptContactData.js",
     "seed:google-review": "node src/scripts/seedGoogleReviewPlan.js",
-    "seed:physical-catalog": "node src/scripts/seedPhysicalCatalog.js",
     "serve": "nodemon --env-file=.env main.js",
     "serve:prod": "node main.js"
   },

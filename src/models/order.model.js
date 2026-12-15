@@ -152,6 +152,7 @@ const orderSchema = new mongoose.Schema(
         shippingSnapshot: {
             fullName: { type: String, default: "" },
             phone: { type: String, default: "" },
+            phoneCountryCode: { type: String, default: "+91" },
             email: { type: String, default: "" },
             addressLine1: { type: String, default: "" },
             addressLine2: { type: String, default: "" },

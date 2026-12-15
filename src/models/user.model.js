@@ -12,8 +12,8 @@ function normalizeEmail(email) {
     return String(email || "").trim().toLowerCase();
 }
 
-async function findUserByDecryptedField(UserModel, field, expectedValue, normalize, { includePassword = false, excludeUserId } = {}) {
-    const options = includePassword ? {} : { projection: { _id: 1, [field]: 1 } };
+async function findUserByDecryptedField(UserModel, field, expectedValue, normalize, { includePassword = false, includeSignInOtp = false, excludeUserId } = {}) {
+    const options = includePassword || includeSignInOtp ? {} : { projection: { _id: 1, [field]: 1 } };
     const cursor = UserModel.collection.find({}, options).batchSize(200);
 
     for await (const storedUser of cursor) {
@@ -36,6 +36,28 @@ async function findUserByDecryptedField(UserModel, field, expectedValue, normali
         return user;
     }
 
+    return null;
+}
+
+async function findUserByDecryptedPhone(UserModel, expectedPhone, { includePassword = false, includeSignInOtp = false, excludeUserId } = {}) {
+    const options = includePassword || includeSignInOtp ? {} : { projection: { _id: 1, phone: 1, phoneCountryCode: 1 } };
+    const cursor = UserModel.collection.find({}, options).batchSize(200);
+    for await (const storedUser of cursor) {
+        if (excludeUserId && String(storedUser._id) === String(excludeUserId)) continue;
+        let phone = "";
+        let countryCode = "+91";
+        try {
+            phone = decryptContactString(storedUser.phone || "");
+            countryCode = decryptContactString(storedUser.phoneCountryCode || "+91") || "+91";
+        } catch (error) {
+            throw new Error("Could not decrypt a stored account phone number. Check that CONTACT_DATA_ENCRYPTION_KEY is unchanged.", { cause: error });
+        }
+        const fullPhone = String(phone).trim().startsWith("+") ? phone : `${countryCode}${phone}`;
+        if (normalizePhoneNumber(fullPhone) !== expectedPhone) continue;
+        const user = UserModel.hydrate(storedUser);
+        user.$locals.needsContactEncryptionMigration = true;
+        return user;
+    }
     return null;
 }
 
@@ -71,6 +93,8 @@ const userSchema = new mongoose.Schema(
             maxlength: 512
         },
 
+        phoneCountryCode: { type: String, trim: true, default: "+91", maxlength: 128 },
+
         profilePhoto: {
             type: String,
             trim: true,
@@ -90,6 +114,21 @@ const userSchema = new mongoose.Schema(
             minlength: 8,
             select: false
         },
+
+        passwordResetTokenHash: {
+            type: String,
+            select: false
+        },
+
+        passwordResetExpiresAt: {
+            type: Date,
+            select: false
+        },
+
+        signInOtpHash: { type: String, select: false },
+        signInOtpExpiresAt: { type: Date, select: false },
+        signInOtpAttempts: { type: Number, default: 0, select: false },
+        signInOtpLastSentAt: { type: Date, select: false },
 
         role: {
             type: String,
@@ -129,21 +168,24 @@ userSchema.pre("save", function setEmailLookup() {
     if (this.isNew || this.isModified("email")) {
         this.emailLookup = emailLookupHash(this.email);
     }
-    if (this.isNew || this.isModified("phone")) {
-        if (normalizePhoneNumber(this.phone)) this.phoneLookup = phoneLookupHash(this.phone);
+    if (this.isNew || this.isModified("phone") || this.isModified("phoneCountryCode")) {
+        const phone = String(this.phone || "").trim();
+        const fullPhone = phone.startsWith("+") ? phone : `${this.phoneCountryCode || "+91"}${phone}`;
+        if (normalizePhoneNumber(fullPhone)) this.phoneLookup = phoneLookupHash(fullPhone);
         else this.set("phoneLookup", undefined);
     }
 });
 
-userSchema.statics.findByEmail = async function findByEmail(email, { includePassword = false } = {}) {
+userSchema.statics.findByEmail = async function findByEmail(email, { includePassword = false, includeSignInOtp = false } = {}) {
     const normalizedEmail = normalizeEmail(email);
     let query = this.findOne({ emailLookup: emailLookupHash(normalizedEmail) });
     if (includePassword) query = query.select("+password");
+    if (includeSignInOtp) query = query.select("+signInOtpHash +signInOtpExpiresAt +signInOtpAttempts +signInOtpLastSentAt");
     const indexedUser = await query;
     if (indexedUser) return indexedUser;
 
     // Handles legacy plaintext values and encrypted values whose lookup hash is missing or stale.
-    return findUserByDecryptedField(this, "email", normalizedEmail, normalizeEmail, { includePassword });
+    return findUserByDecryptedField(this, "email", normalizedEmail, normalizeEmail, { includePassword, includeSignInOtp });
 };
 
 userSchema.statics.existsByEmail = async function existsByEmail(email) {
@@ -152,14 +194,20 @@ userSchema.statics.existsByEmail = async function existsByEmail(email) {
     return Boolean(await findUserByDecryptedField(this, "email", normalizedEmail, normalizeEmail));
 };
 
-userSchema.statics.findByPhone = async function findByPhone(phone, { includePassword = false } = {}) {
+userSchema.statics.findByPhone = async function findByPhone(phone, { includePassword = false, includeSignInOtp = false } = {}) {
     const normalizedPhone = normalizePhoneNumber(phone);
-    let query = this.findOne({ phoneLookup: phoneLookupHash(normalizedPhone) });
-    if (includePassword) query = query.select("+password");
-    const indexedUser = await query;
-    if (indexedUser) return indexedUser;
+    const candidates = normalizedPhone.startsWith("+") ? [normalizedPhone] : [normalizedPhone, `+91${normalizedPhone}`];
+    for (const candidate of candidates) {
+        let query = this.findOne({ phoneLookup: phoneLookupHash(candidate) });
+        if (includePassword) query = query.select("+password");
+        if (includeSignInOtp) query = query.select("+signInOtpHash +signInOtpExpiresAt +signInOtpAttempts +signInOtpLastSentAt");
+        const indexedUser = await query;
+        if (indexedUser) return indexedUser;
 
-    return findUserByDecryptedField(this, "phone", normalizedPhone, normalizePhoneNumber, { includePassword });
+        const legacyUser = await findUserByDecryptedPhone(this, candidate, { includePassword, includeSignInOtp });
+        if (legacyUser) return legacyUser;
+    }
+    return null;
 };
 
 userSchema.statics.existsByPhone = async function existsByPhone(phone, { excludeUserId } = {}) {
@@ -168,13 +216,7 @@ userSchema.statics.existsByPhone = async function existsByPhone(phone, { exclude
     if (excludeUserId) query._id = { $ne: excludeUserId };
     if (await this.exists(query)) return true;
 
-    return Boolean(await findUserByDecryptedField(
-        this,
-        "phone",
-        normalizedPhone,
-        normalizePhoneNumber,
-        { excludeUserId }
-    ));
+    return Boolean(await findUserByDecryptedPhone(this, normalizedPhone, { excludeUserId }));
 };
 
 const User = mongoose.model("User", userSchema);

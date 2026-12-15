@@ -35,6 +35,8 @@ const businessSchema = new mongoose.Schema(
             default: ""
         },
 
+        businessPhoneCountryCode: { type: String, trim: true, default: "+91", maxlength: 128 },
+
         website: {
             type: String,
             trim: true,

@@ -189,7 +189,8 @@ export async function saveGoogleReviewSetup(req, res, next) {
             businessName,
             businessCategory: String(businessInput.businessCategory || "").trim(),
             businessEmail: String(businessInput.businessEmail || "").trim().toLowerCase(),
-            businessPhone: String(businessInput.businessPhone || "").trim(),
+            businessPhone: String(businessInput.businessPhone || "").replace(/\D/g, ""),
+            businessPhoneCountryCode: `+${String(businessInput.businessPhoneCountryCode || "+91").replace(/\D/g, "")}`,
             website: String(businessInput.website || "").trim(),
             logo: String(businessInput.logo || "").trim(),
             googleReviewUrl: reviewUrl,
@@ -203,6 +204,8 @@ export async function saveGoogleReviewSetup(req, res, next) {
                 postalCode: String(businessInput.address?.postalCode || "").trim()
             }
         };
+        if (businessData.businessPhone && !/^\d{4,15}$/.test(businessData.businessPhone)) return res.status(400).json({ success: false, message: "Business phone must contain digits only (4–15 digits)." });
+        if (!/^\+\d{1,4}$/.test(businessData.businessPhoneCountryCode)) return res.status(400).json({ success: false, message: "Choose a valid business phone country code." });
         let business;
         if (order.businessId) {
             business = await Business.findOneAndUpdate(

@@ -1,7 +1,5 @@
 import mongoose from "mongoose";
 import Product from "../models/product.model.js";
-import Order from "../models/order.model.js";
-import PurchaseIntent from "../models/purchaseIntent.model.js";
 import sharp from "sharp";
 import { randomBytes } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
@@ -119,18 +117,8 @@ export async function uploadAdminProductImages(req, res, next) {
 export async function deleteAdminProduct(req, res, next) {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: "Invalid product ID." });
-        const product = await Product.findById(req.params.id);
+        const product = await Product.findByIdAndDelete(req.params.id);
         if (!product) return res.status(404).json({ success: false, message: "Product not found." });
-        const [orders, intents] = await Promise.all([
-            Order.exists({ $or: [{ productId: product._id }, { "lineItems.productId": product._id }] }),
-            PurchaseIntent.exists({ $or: [{ productId: product._id }, { "items.productId": product._id }] })
-        ]);
-        if (orders || intents) {
-            product.isActive = false;
-            await product.save();
-            return res.json({ success: true, message: "Product archived because it has purchase history.", data: sendProduct(product.toObject()) });
-        }
-        await product.deleteOne();
-        return res.json({ success: true, message: "Product deleted." });
+        return res.json({ success: true, message: "Product permanently deleted." });
     } catch (error) { next(error); }
 }

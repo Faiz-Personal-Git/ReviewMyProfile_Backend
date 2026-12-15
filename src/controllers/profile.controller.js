@@ -10,7 +10,7 @@ import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 const profileDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../uploads/profiles");
 
 function profileData(user) {
-    return { id: user._id, name: user.name, email: user.email, phone: user.phone || "", profilePhoto: user.profilePhoto || "", role: user.role, accountType: user.accountType, parentBusinessOwnerId: user.parentBusinessOwnerId, updatedAt: user.updatedAt };
+    return { id: user._id, name: user.name, email: user.email, phone: user.phone || "", phoneCountryCode: user.phoneCountryCode || "+91", profilePhoto: user.profilePhoto || "", role: user.role, accountType: user.accountType, parentBusinessOwnerId: user.parentBusinessOwnerId, updatedAt: user.updatedAt };
 }
 
 async function removeStoredPhoto(photoPath) {
@@ -22,7 +22,7 @@ async function removeStoredPhoto(photoPath) {
 
 export async function getMyProfile(req, res, next) {
     try {
-        const user = await User.findById(req.user.id).select("name email phone profilePhoto role accountType parentBusinessOwnerId updatedAt");
+        const user = await User.findById(req.user.id).select("name email phone phoneCountryCode profilePhoto role accountType parentBusinessOwnerId updatedAt");
         if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
         return res.status(200).json({ success: true, data: profileData(user) });
     } catch (error) {
@@ -32,8 +32,8 @@ export async function getMyProfile(req, res, next) {
 
 export async function updateMyProfile(req, res, next) {
     try {
-        const { name, email, phone, profilePhoto } = req.body || {};
-        if (name === undefined && email === undefined && phone === undefined && profilePhoto === undefined) {
+        const { name, email, phone, phoneCountryCode, profilePhoto } = req.body || {};
+        if (name === undefined && email === undefined && phone === undefined && phoneCountryCode === undefined && profilePhoto === undefined) {
             return res.status(400).json({ success: false, message: "Update at least one profile field." });
         }
 
@@ -54,12 +54,16 @@ export async function updateMyProfile(req, res, next) {
             }
             user.email = normalizedEmail;
         }
-        if (phone !== undefined) {
-            if (typeof phone !== "string" || phone.trim().length > 30) return res.status(400).json({ success: false, message: "Phone number must be 30 characters or fewer." });
-            const normalizedPhone = normalizePhoneNumber(phone);
-            if (normalizedPhone && !/^\+?\d{7,15}$/.test(normalizedPhone)) return res.status(400).json({ success: false, message: "Enter a valid phone number with 7 to 15 digits." });
-            if (normalizedPhone && await User.existsByPhone(normalizedPhone, { excludeUserId: user._id })) return res.status(409).json({ success: false, message: "That phone number is already registered." });
-            user.phone = phone.trim();
+        if (phone !== undefined || phoneCountryCode !== undefined) {
+            const nationalPhone = typeof phone === "string" ? phone.replace(/\D/g, "") : String(user.phone || "").replace(/\D/g, "");
+            const countryCode = String(phoneCountryCode ?? user.phoneCountryCode ?? "+91");
+            const normalizedCountryCode = `+${countryCode.replace(/\D/g, "")}`;
+            const fullPhone = normalizePhoneNumber(`${normalizedCountryCode}${nationalPhone}`);
+            if (phone !== undefined && typeof phone !== "string") return res.status(400).json({ success: false, message: "Enter a valid phone number." });
+            if (nationalPhone.length > 15 || (nationalPhone && (nationalPhone.length < 4 || !/^\+\d{1,4}$/.test(normalizedCountryCode) || !/^\+\d{7,15}$/.test(fullPhone)))) return res.status(400).json({ success: false, message: "Enter a valid phone number with its country code." });
+            if (fullPhone && await User.existsByPhone(fullPhone, { excludeUserId: user._id })) return res.status(409).json({ success: false, message: "That phone number is already registered." });
+            user.phone = nationalPhone;
+            user.phoneCountryCode = normalizedCountryCode;
         }
         if (profilePhoto !== undefined) {
             if (typeof profilePhoto !== "string" || profilePhoto.length > 2000) return res.status(400).json({ success: false, message: "Profile photo link is invalid or too long." });

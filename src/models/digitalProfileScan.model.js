@@ -7,6 +7,7 @@ const digitalProfileScanSchema = new mongoose.Schema({
     sessionId: { type: String, trim: true, default: "" },
     deviceType: { type: String, enum: ["mobile", "tablet", "desktop", "unknown"], default: "unknown" },
     country: { type: String, trim: true, default: "Unknown", maxlength: 80 },
+    city: { type: String, trim: true, default: "Unknown", maxlength: 100 },
     viewedAt: { type: Date, default: Date.now, index: true }
 }, { timestamps: true });
 
