@@ -9,7 +9,11 @@ import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 // CREATE USER
 export const createUser = async (req, res, next) => {
     try {
-        const { name, email, phone, phoneCountryCode = "+91", password, purchaseToken } = req.body;
+        const { name, email, phone, phoneCountryCode = "+91", password, purchaseToken, acceptedPolicies } = req.body;
+
+        if (acceptedPolicies !== true) {
+            return res.status(400).json({ success: false, message: "Accept the Privacy Policy and Terms & Conditions to create your account." });
+        }
 
         if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim() || typeof phone !== "string" || !phone.trim() || !password) {
             return res.status(400).json({
@@ -67,7 +71,8 @@ export const createUser = async (req, res, next) => {
             email: normalizedEmail,
             phone: nationalPhone,
             phoneCountryCode: normalizedCountryCode,
-            password: hashedPassword
+            password: hashedPassword,
+            legalConsentAcceptedAt: new Date()
         });
 
         if (purchaseIntent) {

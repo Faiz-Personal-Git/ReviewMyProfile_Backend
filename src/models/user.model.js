@@ -101,6 +101,11 @@ const userSchema = new mongoose.Schema(
             default: ""
         },
 
+        legalConsentAcceptedAt: {
+            type: Date,
+            default: null
+        },
+
         // Public, package-specific identity for a Business Profile. Kept separate
         // from account credentials and the shared CompanyProfile document.
         businessProfile: {

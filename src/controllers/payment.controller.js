@@ -14,6 +14,8 @@ import BusinessTeamMember from "../models/businessTeamMember.model.js";
 import PurchaseIntent from "../models/purchaseIntent.model.js";
 import ShippingAddress from "../models/shippingAddress.model.js";
 import { createShippingSnapshot } from "../services/shippingAddress.service.js";
+import Coupon from "../models/coupon.model.js";
+import { calculateCoupon, recordCouponRedemption } from "../services/coupon.service.js";
 
 const MAX_SUBSCRIPTION_BILLING_CYCLES = 1200;
 
@@ -301,8 +303,21 @@ export async function createPurchaseCheckout(req, res, next) {
             User.findById(req.user.id).select("name email")
         ]);
         if (!user || resolvedItems.some(({ product, plan, unitPrice }) => !product || (plan && plan.billingType !== "one_time") || !Number.isFinite(Number(unitPrice)) || Number(unitPrice) <= 0)) return res.status(400).json({ success: false, message: "This purchase is not configured as a one-time card checkout." });
-        const amount = resolvedItems.reduce((sum, { unitPrice, quantity }) => sum + Number(unitPrice) * quantity, 0);
-        if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ success: false, message: "This card order does not have a valid price." });
+        const subtotal = resolvedItems.reduce((sum, { unitPrice, quantity }) => sum + Number(unitPrice) * quantity, 0);
+        if (!Number.isFinite(subtotal) || subtotal <= 0) return res.status(400).json({ success: false, message: "This card order does not have a valid price." });
+        let discountAmount = 0;
+        if (intent.couponId && intent.status === "pending") {
+            if (intent.planId || intent.packageId || (intent.items || []).some((item) => item.planId)) return res.status(400).json({ success: false, message: "Coupons can only be used for one-time card purchases." });
+            const coupon = await Coupon.findById(intent.couponId);
+            const applied = await calculateCoupon(coupon, resolvedItems, req.user.id);
+            discountAmount = applied.discountAmount;
+            intent.discountAmount = discountAmount;
+            await intent.save();
+        } else if (intent.couponId) {
+            discountAmount = Number(intent.discountAmount || 0);
+        }
+        let amount = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
+        if (amount <= 0) return res.status(400).json({ success: false, message: "The card order total must be greater than zero." });
         const product = resolvedItems[0].product;
         const plan = resolvedItems[0].plan || null;
         const lineItems = resolvedItems.map(({ product, plan, quantity, variant, unitPrice }) => ({ productId: product._id, ...(plan ? { planId: plan._id } : {}), quantity, variant, unitPrice: Number(unitPrice), totalPrice: Number(unitPrice) * quantity }));
@@ -312,6 +327,7 @@ export async function createPurchaseCheckout(req, res, next) {
         if (intent.gatewayOrderId && intent.orderId) {
             order = await Order.findOne({ _id: intent.orderId, userId: req.user.id, productId: product._id });
             if (order && order.paymentStatus !== "paid") {
+                amount = Number(order.totalAmount);
                 if (intent.status === "pending") { intent.status = "checkout_created"; await intent.save(); }
                 await Payment.findOneAndUpdate(
                     { orderId: order._id, gateway: "razorpay", gatewayOrderId: intent.gatewayOrderId },
@@ -338,6 +354,8 @@ export async function createPurchaseCheckout(req, res, next) {
                 lineItems,
                 unitPrice: Number(resolvedItems[0].unitPrice),
                 setupPrice: amount,
+                discountAmount,
+                ...(intent.couponId ? { couponId: intent.couponId, couponCode: intent.couponCode } : {}),
                 totalAmount: amount,
                 currency: "INR",
                 dashboardAccess: false,
@@ -386,7 +404,10 @@ export async function verifyPurchaseCheckout(req, res, next) {
         const order = await Order.findOne({ _id: intent.orderId, userId: req.user.id, paymentStatus: { $ne: "paid" } });
         if (!order) {
             const paidOrder = await Order.findOne({ _id: intent.orderId, userId: req.user.id, paymentStatus: "paid" });
-            if (paidOrder) return res.status(200).json({ success: true, message: "Payment is already verified.", data: { dashboardAccess: paidOrder.dashboardAccess } });
+            if (paidOrder) {
+                await recordCouponRedemption(paidOrder);
+                return res.status(200).json({ success: true, message: "Payment is already verified.", data: { dashboardAccess: paidOrder.dashboardAccess } });
+            }
             return res.status(404).json({ success: false, message: "Matching card order was not found." });
         }
         let gatewayPayment = await razorpayRequest(`/payments/${encodeURIComponent(paymentId)}`);
@@ -404,6 +425,7 @@ export async function verifyPurchaseCheckout(req, res, next) {
         const plan = order.planId ? await Plan.findById(order.planId).select("dashboardAccess") : null;
         order.dashboardAccess = Boolean(plan?.dashboardAccess);
         await order.save();
+        await recordCouponRedemption(order);
         await Payment.findOneAndUpdate({ orderId: order._id, gateway: "razorpay", gatewayOrderId }, { $set: { transactionId: paymentId, amount: order.totalAmount, currency: order.currency, paymentMethod: gatewayPayment.method || "", status: "success", paidAt: new Date(), gatewayResponse: gatewayPayment } }, { upsert: true, new: true, setDefaultsOnInsert: true });
         intent.status = "completed";
         await intent.save();
@@ -568,6 +590,7 @@ export async function handleRazorpayWebhook(req, res, next) {
                     order.dashboardAccess = Boolean(plan?.dashboardAccess);
                     await order.save();
                 }
+                await recordCouponRedemption(order);
                 await saveWebhookPayment({ order, userId: order.userId, paymentEntity, status: "success" });
                 await PurchaseIntent.updateOne({ orderId: order._id, status: "checkout_created" }, { $set: { status: "completed" } });
                 if (order.dashboardAccess) {

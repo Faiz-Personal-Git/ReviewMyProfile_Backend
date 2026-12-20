@@ -3,6 +3,9 @@ import mongoose from "mongoose";
 const purchaseIntentItemSchema = new mongoose.Schema({
     productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
     planId: { type: mongoose.Schema.Types.ObjectId, ref: "Plan", default: null },
+    couponId: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon", default: null },
+    couponCode: { type: String, trim: true, uppercase: true, default: "" },
+    discountAmount: { type: Number, min: 0, default: 0 },
     quantity: { type: Number, required: true, min: 1, max: 99, default: 1 },
     variant: { type: String, trim: true, default: "", maxlength: 80 }
 }, { _id: false });

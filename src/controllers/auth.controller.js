@@ -6,10 +6,51 @@ import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 import { sendEmail } from "../services/email.service.js";
 import { passwordResetTemplate } from "../templates/email/passwordReset.template.js";
 import { signInOtpTemplate } from "../templates/email/signInOtp.template.js";
+import RefreshSession from "../models/refreshSession.model.js";
+import { configuration } from "../config/configuration.js";
 
 const otpLifetimeMs = 10 * 60 * 1000;
 const otpResendDelayMs = 60 * 1000;
 const otpMaxAttempts = 5;
+const refreshCookieName = "blinq_refresh";
+const rememberMeLifetimeMs = 30 * 24 * 60 * 60 * 1000;
+const browserSessionLifetimeMs = 24 * 60 * 60 * 1000;
+
+function refreshCookieOptions(expiresAt, rememberMe) {
+    const options = {
+        httpOnly: true,
+        secure: configuration.node_env === "production",
+        sameSite: configuration.node_env === "production" ? "none" : "lax",
+        path: "/api/v1/auth",
+    };
+    if (rememberMe) options.maxAge = Math.max(0, expiresAt.getTime() - Date.now());
+    return options;
+}
+
+function isAllowedBrowserOrigin(req) {
+    const origin = req.get("origin");
+    if (!origin) return false;
+    const allowedOrigins = String(configuration.clientUrl || "").split(",").map((item) => {
+        try { return new URL(item.trim()).origin; } catch { return ""; }
+    }).filter(Boolean);
+    return allowedOrigins.includes(origin);
+}
+
+function clearRefreshCookie(res) {
+    res.clearCookie(refreshCookieName, refreshCookieOptions(new Date(0), false));
+}
+
+async function issueRefreshSession(user, res, rememberMe, expiresAt = null) {
+    const token = randomBytes(48).toString("base64url");
+    const expiry = expiresAt || new Date(Date.now() + (rememberMe ? rememberMeLifetimeMs : browserSessionLifetimeMs));
+    await RefreshSession.create({
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        userId: user._id,
+        rememberMe,
+        expiresAt: expiry,
+    });
+    res.cookie(refreshCookieName, token, refreshCookieOptions(expiry, rememberMe));
+}
 
 function getSignInIdentifier(body = {}) {
     const identifier = String(body.identifier ?? body.email ?? body.phone ?? "").trim();
@@ -41,7 +82,8 @@ function safeHashEquals(left, right) {
     return timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
 }
 
-function createSignInSession(user) {
+async function createSignInSession(user, res, rememberMe = false) {
+    await issueRefreshSession(user, res, rememberMe);
     return {
         user: {
             id: user._id,
@@ -221,10 +263,11 @@ export const signIn = async (req, res, next) => {
             await user.save();
         }
 
+        const rememberMe = req.body?.rememberMe === true;
         return res.status(200).json({
             success: true,
             message: "Sign in successful",
-            data: createSignInSession(user)
+            data: await createSignInSession(user, res, rememberMe)
         });
     } catch (error) {
         next(error);
@@ -297,21 +340,69 @@ export const verifySignInOtp = async (req, res, next) => {
             { $unset: { signInOtpHash: 1, signInOtpExpiresAt: 1, signInOtpLastSentAt: 1 }, $set: { signInOtpAttempts: 0 } }
         );
         if (consumed.modifiedCount !== 1) return res.status(401).json({ success: false, message: invalidMessage });
-        return res.status(200).json({ success: true, message: "Sign in successful", data: createSignInSession(user) });
+        const rememberMe = req.body?.rememberMe === true;
+        return res.status(200).json({ success: true, message: "Sign in successful", data: await createSignInSession(user, res, rememberMe) });
     } catch (error) {
         next(error);
     }
 };
 
- // SIGN OUT
-export const signOut = async (req, res, next) => {
+export const refreshSignInSession = async (req, res, next) => {
     try {
-        res.status(200).json({
-            success: true,
-            message: "Sign out successful"
-        });
+        if (!isAllowedBrowserOrigin(req)) return res.status(403).json({ success: false, message: "This browser origin is not allowed." });
+        const token = req.cookies?.[refreshCookieName];
+        if (typeof token !== "string" || token.length < 32) {
+            clearRefreshCookie(res);
+            return res.status(401).json({ success: false, message: "Your sign-in session has expired." });
+        }
+        const tokenHash = createHash("sha256").update(token).digest("hex");
+        const now = new Date();
+        const refreshSession = await RefreshSession.findOneAndUpdate(
+            { tokenHash, revokedAt: null, expiresAt: { $gt: now } },
+            { $set: { revokedAt: now, lastUsedAt: now } },
+            { new: false }
+        );
+        if (!refreshSession) {
+            clearRefreshCookie(res);
+            return res.status(401).json({ success: false, message: "Your sign-in session has expired." });
+        }
+        const user = await User.findById(refreshSession.userId);
+        if (!user || !user.isActive) {
+            clearRefreshCookie(res);
+            return res.status(401).json({ success: false, message: "Your account is no longer available." });
+        }
+        await issueRefreshSession(user, res, refreshSession.rememberMe, refreshSession.expiresAt);
+        return res.status(200).json({ success: true, data: {
+            user: {
+                id: user._id,
+                name: user.name,
+                profilePhoto: user.profilePhoto || "",
+                phoneCountryCode: user.phoneCountryCode || "+91",
+                email: user.email,
+                role: user.role,
+                accountType: user.accountType,
+                parentBusinessOwnerId: user.parentBusinessOwnerId,
+            },
+            accessToken: generateAccessToken(user),
+            tokenType: "Bearer",
+            expiresIn: process.env.JWT_EXPIRES_IN || "15m",
+        } });
 
     } catch (error) {
         next(error);
     }
+};
+
+// SIGN OUT
+export const signOut = async (req, res, next) => {
+    try {
+        if (!isAllowedBrowserOrigin(req)) return res.status(403).json({ success: false, message: "This browser origin is not allowed." });
+        const token = req.cookies?.[refreshCookieName];
+        if (typeof token === "string" && token.length >= 32) {
+            const tokenHash = createHash("sha256").update(token).digest("hex");
+            await RefreshSession.updateOne({ tokenHash, revokedAt: null }, { $set: { revokedAt: new Date() } });
+        }
+        clearRefreshCookie(res);
+        return res.status(200).json({ success: true, message: "Sign out successful" });
+    } catch (error) { next(error); }
 };

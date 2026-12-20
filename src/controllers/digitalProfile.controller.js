@@ -36,8 +36,112 @@ const profileFields = new Set([
     "socialLinks", "customLinks", "ctas", "gallery", "videos", "embeds", "files", "services", "faqs", "testimonials", "customFields", "products",
     "openingHours", "bookingUrl", "socialPosts", "emailSignature", "tagActions", "reviewCollectionEnabled", "reviewUrl", "leadCaptureEnabled", "language", "languages", "theme",
     "slug", "themeColor", "experience", "education", "skills", "certifications", "resumeUrl", "resumeFileName", "portfolio", "niche", "audience", "collaborationEmail", "companyName",
-    "designation", "dateOfBirth", "gender", "medicalInfo", "featuredContent", "vcardEnabled", "creatorPlatform", "creatorHandle", "appleMusicUrl"
+    "designation", "dateOfBirth", "gender", "medicalInfo", "featuredContent", "vcardEnabled", "creatorPlatform", "creatorHandle", "appleMusicUrl",
+    "professionCategory", "lawyerProfile", "panditProfile", "doctorProfile", "photographerProfile", "interiorDesignerProfile", "architectProfile", "makeupArtistProfile", "physiotherapistProfile", "licAgentProfile", "dentistProfile", "engineerProfile", "financialAdvisorProfile", "insuranceAgentProfile", "astrologerProfile", "graphicDesignerProfile"
 ]);
+const professionalCategoryIds = new Set(["lawyer", "doctor", "physiotherapist", "makeup-artist", "pandit", "photographer", "lic-agent", "interior-designer", "dentist", "engineer", "architect", "financial-advisor", "insurance-agent", "astrologer", "graphic-designer"]);
+const lawyerProfileFields = new Set(["professionalTitle", "barCouncil", "barCouncilOther", "enrollmentNumber", "yearsOfExperience", "practiceType", "chamberName", "practiceAreas", "specialization", "courtsPracticedIn", "legalServices", "consultationTypes", "officeAddress", "officeTimings", "consultationFee", "appointmentRequired", "appointmentLink", "achievements", "publications", "languages"]);
+const lawyerRepeaterFields = {
+    legalServices: new Set(["name", "description", "fee"]),
+    officeTimings: new Set(["day", "opensAt", "closesAt"]),
+    achievements: new Set(["title", "issuer", "year"]),
+    publications: new Set(["title", "publisher", "url"])
+};
+const panditProfileFields = new Set(["professionalTitle", "yearsOfExperience", "tradition", "specializations", "languages", "aboutPandit", "services", "bookingTypes", "advanceBooking", "availableDays", "serviceLocations", "bookingContactPhone", "bookingContactPhoneCountryCode", "bookingLink", "educationTraining", "institution", "yearsOfPractice", "specialRituals", "certificates", "pujaPhotos", "eventVideos", "workPhotos"]);
+const panditRepeaterFields = {
+    serviceLocations: new Set(["location"]),
+    specialRituals: new Set(["name", "description"]),
+    certificates: new Set(["name", "fileName", "url"]),
+    pujaPhotos: new Set(["title", "image"]),
+    eventVideos: new Set(["title", "url"]),
+    workPhotos: new Set(["title", "image"])
+};
+const doctorProfileFields = new Set(["medicalTitle", "specialization", "qualifications", "registrationNumber", "registrationCouncil", "experience", "treatments", "serviceTypes", "consultationFee", "conditionsTreated", "clinicName", "clinicAddress", "clinicImages", "workingDays", "workingHours", "emergencyAvailable", "appointmentTypes", "bookingUrl", "whatsAppBookingPhone", "whatsAppBookingPhoneCountryCode", "appointmentDuration", "awards", "researchPublications", "memberships"]);
+const doctorRepeaterFields = {
+    qualifications: new Set(["degree", "institution", "year"]),
+    treatments: new Set(["name", "description"]),
+    clinicImages: new Set(["title", "image"]),
+    workingHours: new Set(["day", "opensAt", "closesAt"]),
+    awards: new Set(["title", "organization", "year"]),
+    researchPublications: new Set(["title", "journal", "url"]),
+    memberships: new Set(["organization", "membershipNumber", "year"])
+};
+const photographerProfileFields = new Set(["photographyTypes", "experience", "studioName", "styles", "equipment", "about", "services", "projects", "packages", "advanceBooking", "availableLocations", "bookingContactPhone", "bookingContactPhoneCountryCode", "bookingLink"]);
+const photographerRepeaterFields = {
+    services: new Set(["serviceName", "description", "startingPrice", "duration", "deliverables", "serviceImage"]),
+    projects: new Set(["category", "projectName", "description", "images", "videoUrl", "projectDate"]),
+    packages: new Set(["packageName", "packagePrice", "features", "duration", "packageImage"]),
+    availableLocations: new Set(["location"])
+};
+const interiorDesignerProfileFields = new Set(["designation", "experience", "studioName", "specializations", "styles", "qualifications", "services", "projects", "processSteps", "estimatedTimeline", "consultationAvailable", "studioAddress", "consultationFee", "enquiryTypes", "quotationLink", "whatsAppPhone", "whatsAppPhoneCountryCode"]);
+const interiorDesignerRepeaterFields = {
+    qualifications: new Set(["qualification", "institution", "year"]),
+    services: new Set(["serviceName", "description", "startingPrice", "pricingUnit", "serviceImage", "serviceFeatures"]),
+    projects: new Set(["projectName", "category", "location", "projectArea", "projectBudget", "description", "beforeImages", "afterImages", "videoUrl"]),
+    processSteps: new Set(["step", "description"])
+};
+const architectProfileFields = new Set(["designation", "firmName", "experience", "registrationNumber", "designPhilosophy", "profilePhoto", "services", "projects", "degree", "university", "graduationYear", "professionalRegistration", "certificates", "processSteps", "timeline", "consultationAvailable", "consultationFee", "bookingLink"]);
+const architectRepeaterFields = {
+    services: new Set(["serviceName", "description", "categories", "startingPrice", "pricingUnit", "serviceImage"]),
+    projects: new Set(["projectName", "category", "location", "projectArea", "projectBudget", "description", "images", "completionDate"]),
+    certificates: new Set(["name", "fileName", "url"])
+};
+const makeupArtistProfileFields = new Set(["designation", "studioName", "experience", "specializations", "styles", "profilePhoto", "about", "services", "projects", "packages", "bookingTypes", "advanceBooking", "availableLocations", "bookingContactPhone", "bookingContactPhoneCountryCode", "bookingLink", "workingDays"]);
+const makeupArtistRepeaterFields = {
+    services: new Set(["serviceName", "description", "makeupType", "startingPrice", "duration", "durationUnit", "serviceImage"]),
+    projects: new Set(["projectName", "category", "clientName", "images", "videoUrl", "projectDate"]),
+    packages: new Set(["packageName", "price", "features", "includedServices", "packageImage"])
+};
+const physiotherapistProfileFields = new Set(["fullName", "designation", "experience", "specializations", "profilePhoto", "about", "treatments", "clinicName", "clinicAddress", "clinicImages", "workingDays", "workingHours", "homeVisitAvailable", "degree", "university", "specialCertifications", "graduationYear", "certificates", "appointmentTypes", "bookingLink", "whatsAppPhone", "whatsAppPhoneCountryCode", "consultationFee"]);
+const physiotherapistRepeaterFields = {
+    treatments: new Set(["name", "description", "categories", "sessionDuration", "sessionFee", "image"]),
+    clinicImages: new Set(["title", "image"]),
+    workingHours: new Set(["day", "opensAt", "closesAt"]),
+    certificates: new Set(["name", "fileName", "url"])
+};
+const licAgentProfileFields = new Set(["agentName", "designation", "agentCode", "experience", "branchName", "profilePhoto", "about", "plans", "services", "achievements", "officeAddress", "whatsAppPhone", "whatsAppPhoneCountryCode", "appointmentLink", "workingDays"]);
+const licAgentRepeaterFields = {
+    plans: new Set(["name", "category", "description", "minimumPremium", "premiumFrequency", "benefits", "image"]),
+    services: new Set(["name", "description", "types", "onlineAssistance", "homeVisit"]),
+    achievements: new Set(["title", "description", "year", "image"])
+};
+const dentistProfileFields = new Set(["doctorName", "designation", "specializations", "experience", "registrationNumber", "profilePhoto", "about", "treatments", "clinicName", "address", "clinicImages", "workingDays", "workingHours", "emergencyAvailable", "degree", "additionalQualifications", "university", "graduationYear", "registrationCouncil", "certificates", "appointmentTypes", "bookingLink", "consultationFee", "whatsAppPhone", "whatsAppPhoneCountryCode"]);
+const dentistRepeaterFields = {
+    treatments: new Set(["name", "description", "category", "fee", "duration", "image"]),
+    clinicImages: new Set(["title", "image"]),
+    workingHours: new Set(["day", "opensAt", "closesAt"]),
+    certificates: new Set(["name", "fileName", "url"])
+};
+const engineerProfileFields = new Set(["fullName", "engineeringField", "designation", "experience", "companyName", "profilePhoto", "about", "specializations", "technicalSkills", "industryExpertise", "softwareTools", "languages", "services", "projects", "degree", "branch", "university", "passingYear", "certifications"]);
+const engineerRepeaterFields = {
+    services: new Set(["name", "description", "category", "startingPrice", "pricingUnit", "image"]),
+    projects: new Set(["name", "type", "location", "budget", "description", "images", "completionDate"])
+};
+const financialAdvisorProfileFields = new Set(["fullName", "designation", "experience", "firmName", "profilePhoto", "about", "services", "expertise", "clientCategories", "riskProfiles", "advisoryType", "languages", "qualifications", "certificationName", "registrationNumber", "issuingAuthority", "certificates", "insights"]);
+const financialAdvisorRepeaterFields = {
+    services: new Set(["name", "description", "categories", "consultationFee", "serviceTypes", "image"]),
+    certificates: new Set(["name", "fileName", "url"]),
+    insights: new Set(["title", "description", "image", "link", "publicationDate"])
+};
+const insuranceAgentProfileFields = new Set(["fullName", "designation", "agencyName", "experience", "agentRegistrationNumber", "profilePhoto", "about", "products", "services", "insuranceCompany", "companyLogo", "branchName", "officeAddress", "website", "achievements", "whatsAppPhone", "whatsAppPhoneCountryCode", "contactNumber", "contactNumberCountryCode", "appointmentLink", "workingDays"]);
+const insuranceAgentRepeaterFields = {
+    products: new Set(["productName", "insuranceCategory", "companyName", "description", "coverageAmount", "premiumAmount", "premiumFrequency", "benefits", "image"]),
+    services: new Set(["name", "description", "categories", "onlineAssistance", "homeVisit", "image"]),
+    achievements: new Set(["title", "description", "year", "image"])
+};
+const astrologerProfileFields = new Set(["fullName", "designation", "experience", "astrologyTradition", "languages", "profilePhoto", "about", "services", "specializations", "expertiseDescription", "consultationTopics", "astrologyTools", "consultationPackages", "bookingTypes", "availableDays", "workingHours", "appointmentLink", "whatsAppPhone", "whatsAppPhoneCountryCode", "officeAddress", "testimonials"]);
+const astrologerRepeaterFields = {
+    services: new Set(["name", "description", "categories", "duration", "durationUnit", "consultationFee", "image"]),
+    workingHours: new Set(["day", "opensAt", "closesAt"]),
+    consultationPackages: new Set(["name", "price", "duration", "durationUnit", "features", "consultationModes", "image"]),
+    testimonials: new Set(["clientName", "review", "rating", "reviewDate", "clientPhoto"])
+};
+const graphicDesignerProfileFields = new Set(["fullName", "designation", "studioName", "experience", "designStyles", "profilePhoto", "about", "services", "projects", "designSkills", "softwareTools", "specializations", "experienceLevel", "certifications", "packages", "whatsAppPhone", "whatsAppPhoneCountryCode", "email", "website", "projectEnquiryLink", "workingDays"]);
+const graphicDesignerRepeaterFields = {
+    services: new Set(["name", "description", "categories", "startingPrice", "deliveryTime", "deliveryUnit", "image"]),
+    projects: new Set(["name", "category", "clientName", "description", "images", "videoUrl", "projectDate", "projectLink"]),
+    packages: new Set(["name", "price", "features", "revisions", "deliveryTime", "deliveryUnit", "image"])
+};
 const companyFields = new Set([
     "companyName", "slug", "logo", "coverImages", "tagline", "about", "description", "services", "products", "gallery", "videos", "articles", "testimonials", "contact",
     "location", "openingHours", "socialLinks", "customLinks", "ctas", "bookingUrl", "embeds", "faqs", "documents", "theme"
@@ -61,6 +165,381 @@ function safeObject(input, allowed, maxLength = 180000) {
     }
     if (Buffer.byteLength(JSON.stringify(clean)) > maxLength) return null;
     return clean;
+}
+
+function sanitizeLawyerProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, lawyerProfileFields, 50000);
+    if (!profile) return null;
+    for (const key of ["practiceAreas", "courtsPracticedIn", "consultationTypes", "languages"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 30 || profile[key].some((value) => typeof value !== "string" || value.length > 120)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(lawyerRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80) return null;
+        if (profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 8000));
+        if (items.some((item) => !item)) return null;
+        profile[key] = items;
+    }
+    if (profile.appointmentRequired !== undefined && typeof profile.appointmentRequired !== "boolean") return null;
+    return profile;
+}
+
+function sanitizePanditProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, panditProfileFields, 80000);
+    if (!profile) return null;
+    for (const key of ["specializations", "languages", "bookingTypes", "availableDays"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 30 || profile[key].some((value) => typeof value !== "string" || value.length > 120)) return null;
+    }
+    if (profile.services !== undefined) {
+        const allowed = new Set(["pujaName", "description", "duration", "price", "image", "requiredSamagri"]);
+        if (!Array.isArray(profile.services) || profile.services.length > 80 || profile.services.some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const services = profile.services.map((item) => safeObject(item, allowed, 12000));
+        if (services.some((item) => !item)) return null;
+        for (const service of services) {
+            if (service.requiredSamagri !== undefined && (!Array.isArray(service.requiredSamagri) || service.requiredSamagri.length > 60 || service.requiredSamagri.some((value) => typeof value !== "string" || value.length > 180))) return null;
+        }
+        profile.services = services;
+    }
+    for (const [key, allowedFields] of Object.entries(panditRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 8000));
+        if (items.some((item) => !item)) return null;
+        profile[key] = items;
+    }
+    if (profile.advanceBooking !== undefined && typeof profile.advanceBooking !== "boolean") return null;
+    return profile;
+}
+
+function sanitizeDoctorProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, doctorProfileFields, 80000);
+    if (!profile) return null;
+    for (const key of ["serviceTypes", "conditionsTreated", "workingDays", "appointmentTypes"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 30 || profile[key].some((value) => typeof value !== "string" || value.length > 120)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(doctorRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 10000));
+        if (items.some((item) => !item)) return null;
+        profile[key] = items;
+    }
+    if (profile.emergencyAvailable !== undefined && typeof profile.emergencyAvailable !== "boolean") return null;
+    return profile;
+}
+
+function sanitizePhotographerProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, photographerProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["photographyTypes", "styles", "equipment"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 60 || profile[key].some((value) => typeof value !== "string" || value.length > 180)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(photographerRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 16000));
+        if (items.some((item) => !item)) return null;
+        for (const item of items) {
+            const listFields = key === "services" ? ["deliverables"] : key === "packages" ? ["features"] : key === "projects" ? ["images"] : [];
+            for (const listField of listFields) {
+                if (item[listField] === undefined) continue;
+                if (!Array.isArray(item[listField]) || item[listField].length > 80) return null;
+                if (listField === "images") {
+                    const images = item.images.map((image) => safeObject(image, new Set(["title", "image"]), 8000));
+                    if (images.some((image) => !image)) return null;
+                    item.images = images;
+                } else if (item[listField].some((value) => typeof value !== "string" || value.length > 240)) return null;
+            }
+        }
+        profile[key] = items;
+    }
+    if (profile.advanceBooking !== undefined && typeof profile.advanceBooking !== "boolean") return null;
+    return profile;
+}
+
+function sanitizeInteriorDesignerProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, interiorDesignerProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["specializations", "styles", "enquiryTypes"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 40 || profile[key].some((value) => typeof value !== "string" || value.length > 180)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(interiorDesignerRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 18000));
+        if (items.some((item) => !item)) return null;
+        for (const item of items) {
+            if (key === "services" && item.serviceFeatures !== undefined && (!Array.isArray(item.serviceFeatures) || item.serviceFeatures.length > 80 || item.serviceFeatures.some((value) => typeof value !== "string" || value.length > 240))) return null;
+            if (key === "projects") {
+                for (const galleryKey of ["beforeImages", "afterImages"]) {
+                    if (item[galleryKey] === undefined) continue;
+                    if (!Array.isArray(item[galleryKey]) || item[galleryKey].length > 80) return null;
+                    const images = item[galleryKey].map((image) => safeObject(image, new Set(["title", "image"]), 8000));
+                    if (images.some((image) => !image)) return null;
+                    item[galleryKey] = images;
+                }
+            }
+        }
+        profile[key] = items;
+    }
+    if (profile.consultationAvailable !== undefined && typeof profile.consultationAvailable !== "boolean") return null;
+    return profile;
+}
+
+function sanitizeArchitectProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, architectProfileFields, 100000);
+    if (!profile) return null;
+    if (profile.processSteps !== undefined && (!Array.isArray(profile.processSteps) || profile.processSteps.length > 60 || profile.processSteps.some((value) => typeof value !== "string" || value.length > 240))) return null;
+    for (const [key, allowedFields] of Object.entries(architectRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 18000));
+        if (items.some((item) => !item)) return null;
+        for (const item of items) {
+            if (key === "services" && item.categories !== undefined && (!Array.isArray(item.categories) || item.categories.length > 40 || item.categories.some((value) => typeof value !== "string" || value.length > 180))) return null;
+            if (key === "projects" && item.images !== undefined) {
+                if (!Array.isArray(item.images) || item.images.length > 80) return null;
+                const images = item.images.map((image) => safeObject(image, new Set(["title", "image"]), 8000));
+                if (images.some((image) => !image)) return null;
+                item.images = images;
+            }
+        }
+        profile[key] = items;
+    }
+    if (profile.consultationAvailable !== undefined && typeof profile.consultationAvailable !== "boolean") return null;
+    return profile;
+}
+
+function sanitizeMakeupArtistProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, makeupArtistProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["specializations", "styles", "bookingTypes", "availableLocations", "workingDays"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 60 || profile[key].some((value) => typeof value !== "string" || value.length > 180)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(makeupArtistRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 18000));
+        if (items.some((item) => !item)) return null;
+        for (const item of items) {
+            if (key === "packages") {
+                for (const listField of ["features", "includedServices"]) {
+                    if (item[listField] !== undefined && (!Array.isArray(item[listField]) || item[listField].length > 60 || item[listField].some((value) => typeof value !== "string" || value.length > 180))) return null;
+                }
+            }
+            if (key === "projects" && item.images !== undefined) {
+                if (!Array.isArray(item.images) || item.images.length > 80) return null;
+                const images = item.images.map((image) => safeObject(image, new Set(["title", "image"]), 8000));
+                if (images.some((image) => !image)) return null;
+                item.images = images;
+            }
+        }
+        profile[key] = items;
+    }
+    if (profile.advanceBooking !== undefined && typeof profile.advanceBooking !== "boolean") return null;
+    return profile;
+}
+
+function sanitizePhysiotherapistProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, physiotherapistProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["specializations", "workingDays", "specialCertifications", "appointmentTypes"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 60 || profile[key].some((value) => typeof value !== "string" || value.length > 180)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(physiotherapistRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 16000));
+        if (items.some((item) => !item)) return null;
+        if (key === "treatments") {
+            for (const treatment of items) {
+                if (treatment.categories !== undefined && (!Array.isArray(treatment.categories) || treatment.categories.length > 40 || treatment.categories.some((value) => typeof value !== "string" || value.length > 180))) return null;
+            }
+        }
+        profile[key] = items;
+    }
+    if (profile.homeVisitAvailable !== undefined && typeof profile.homeVisitAvailable !== "boolean") return null;
+    return profile;
+}
+
+function sanitizeLICAgentProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, licAgentProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["workingDays"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 30 || profile[key].some((value) => typeof value !== "string" || value.length > 120)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(licAgentRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 16000));
+        if (items.some((item) => !item)) return null;
+        for (const item of items) {
+            if (key === "plans" && item.benefits !== undefined && (!Array.isArray(item.benefits) || item.benefits.length > 80 || item.benefits.some((value) => typeof value !== "string" || value.length > 240))) return null;
+            if (key === "services" && item.types !== undefined && (!Array.isArray(item.types) || item.types.length > 40 || item.types.some((value) => typeof value !== "string" || value.length > 180))) return null;
+            if (key === "services") {
+                for (const flag of ["onlineAssistance", "homeVisit"]) if (item[flag] !== undefined && typeof item[flag] !== "boolean") return null;
+            }
+        }
+        profile[key] = items;
+    }
+    return profile;
+}
+
+function sanitizeDentistProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, dentistProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["specializations", "workingDays", "additionalQualifications", "appointmentTypes"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 60 || profile[key].some((value) => typeof value !== "string" || value.length > 180)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(dentistRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 16000));
+        if (items.some((item) => !item)) return null;
+        profile[key] = items;
+    }
+    if (profile.emergencyAvailable !== undefined && typeof profile.emergencyAvailable !== "boolean") return null;
+    return profile;
+}
+
+function sanitizeEngineerProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, engineerProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["specializations", "technicalSkills", "industryExpertise", "softwareTools", "languages", "certifications"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((value) => typeof value !== "string" || value.length > 240)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(engineerRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 18000));
+        if (items.some((item) => !item)) return null;
+        if (key === "projects") {
+            for (const project of items) {
+                if (project.images === undefined) continue;
+                if (!Array.isArray(project.images) || project.images.length > 80) return null;
+                const images = project.images.map((image) => safeObject(image, new Set(["title", "image"]), 8000));
+                if (images.some((image) => !image)) return null;
+                project.images = images;
+            }
+        }
+        profile[key] = items;
+    }
+    return profile;
+}
+
+function sanitizeFinancialAdvisorProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, financialAdvisorProfileFields, 100000);
+    if (!profile) return null;
+    for (const key of ["expertise", "clientCategories", "riskProfiles", "languages", "qualifications"]) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((value) => typeof value !== "string" || value.length > 240)) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(financialAdvisorRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 18000));
+        if (items.some((item) => !item)) return null;
+        if (key === "services") {
+            for (const service of items) {
+                for (const listField of ["categories", "serviceTypes"]) {
+                    if (service[listField] !== undefined && (!Array.isArray(service[listField]) || service[listField].length > 40 || service[listField].some((value) => typeof value !== "string" || value.length > 180))) return null;
+                }
+            }
+        }
+        profile[key] = items;
+    }
+    return profile;
+}
+
+function sanitizeInsuranceAgentProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, insuranceAgentProfileFields, 120000);
+    if (!profile) return null;
+    if (profile.workingDays !== undefined && (!Array.isArray(profile.workingDays) || profile.workingDays.length > 7 || profile.workingDays.some((value) => typeof value !== "string" || value.length > 30))) return null;
+    for (const [key, allowedFields] of Object.entries(insuranceAgentRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 16000));
+        if (items.some((item) => !item)) return null;
+        for (const item of items) {
+            const listField = key === "products" ? "benefits" : key === "services" ? "categories" : "";
+            if (listField && item[listField] !== undefined && (!Array.isArray(item[listField]) || item[listField].length > 40 || item[listField].some((value) => typeof value !== "string" || value.length > 180))) return null;
+            if (key === "services") for (const booleanField of ["onlineAssistance", "homeVisit"]) if (item[booleanField] !== undefined && typeof item[booleanField] !== "boolean") return null;
+        }
+        profile[key] = items;
+    }
+    return profile;
+}
+
+function sanitizeAstrologerProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, astrologerProfileFields, 120000);
+    if (!profile) return null;
+    for (const key of ["languages", "specializations", "consultationTopics", "astrologyTools", "bookingTypes", "availableDays"]) {
+        if (profile[key] !== undefined && (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((value) => typeof value !== "string" || value.length > 240))) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(astrologerRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 16000));
+        if (items.some((item) => !item)) return null;
+        const listKeys = key === "services" ? ["categories"] : key === "consultationPackages" ? ["features", "consultationModes"] : [];
+        for (const item of items) for (const listKey of listKeys) {
+            if (item[listKey] !== undefined && (!Array.isArray(item[listKey]) || item[listKey].length > 40 || item[listKey].some((value) => typeof value !== "string" || value.length > 180))) return null;
+        }
+        profile[key] = items;
+    }
+    return profile;
+}
+
+function sanitizeGraphicDesignerProfile(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const profile = safeObject(input, graphicDesignerProfileFields, 140000);
+    if (!profile) return null;
+    for (const key of ["designStyles", "designSkills", "softwareTools", "specializations", "certifications", "workingDays"]) {
+        if (profile[key] !== undefined && (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((value) => typeof value !== "string" || value.length > 240))) return null;
+    }
+    for (const [key, allowedFields] of Object.entries(graphicDesignerRepeaterFields)) {
+        if (profile[key] === undefined) continue;
+        if (!Array.isArray(profile[key]) || profile[key].length > 80 || profile[key].some((item) => !item || typeof item !== "object" || Array.isArray(item))) return null;
+        const items = profile[key].map((item) => safeObject(item, allowedFields, 18000));
+        if (items.some((item) => !item)) return null;
+        const listFields = key === "services" ? ["categories"] : key === "packages" ? ["features"] : [];
+        for (const item of items) {
+            for (const listField of listFields) if (item[listField] !== undefined && (!Array.isArray(item[listField]) || item[listField].length > 50 || item[listField].some((value) => typeof value !== "string" || value.length > 180))) return null;
+            if (key === "projects" && item.images !== undefined) {
+                if (!Array.isArray(item.images) || item.images.length > 80) return null;
+                const images = item.images.map((image) => safeObject(image, new Set(["title", "image"]), 8000));
+                if (images.some((image) => !image)) return null;
+                item.images = images;
+            }
+        }
+        profile[key] = items;
+    }
+    return profile;
 }
 
 function normalizePhonePair(container, numberKey, codeKey, required = false) {
@@ -273,6 +752,106 @@ export async function saveDigitalProfile(req, res, next) {
         if (!context) return;
         const profileInput = safeObject(req.body?.profile, profileFields);
         if (!profileInput) return res.status(400).json({ success: false, message: "Profile content is too large. Reduce large text or media lists and save again." });
+        if (profileInput.professionCategory && !professionalCategoryIds.has(profileInput.professionCategory)) return res.status(400).json({ success: false, message: "Choose a valid professional category." });
+        if (profileInput.lawyerProfile !== undefined) {
+            const lawyerProfile = sanitizeLawyerProfile(profileInput.lawyerProfile);
+            if (!lawyerProfile) return res.status(400).json({ success: false, message: "Check the lawyer profile fields and repeater entries before saving." });
+            profileInput.lawyerProfile = lawyerProfile;
+        }
+        if (profileInput.panditProfile !== undefined) {
+            const panditProfile = sanitizePanditProfile(profileInput.panditProfile);
+            if (!panditProfile) return res.status(400).json({ success: false, message: "Check the pandit profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(panditProfile, "bookingContactPhone", "bookingContactPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.panditProfile = panditProfile;
+        }
+        if (profileInput.doctorProfile !== undefined) {
+            const doctorProfile = sanitizeDoctorProfile(profileInput.doctorProfile);
+            if (!doctorProfile) return res.status(400).json({ success: false, message: "Check the doctor profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(doctorProfile, "whatsAppBookingPhone", "whatsAppBookingPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.doctorProfile = doctorProfile;
+        }
+        if (profileInput.photographerProfile !== undefined) {
+            const photographerProfile = sanitizePhotographerProfile(profileInput.photographerProfile);
+            if (!photographerProfile) return res.status(400).json({ success: false, message: "Check the photographer profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(photographerProfile, "bookingContactPhone", "bookingContactPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.photographerProfile = photographerProfile;
+        }
+        if (profileInput.interiorDesignerProfile !== undefined) {
+            const interiorDesignerProfile = sanitizeInteriorDesignerProfile(profileInput.interiorDesignerProfile);
+            if (!interiorDesignerProfile) return res.status(400).json({ success: false, message: "Check the interior designer profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(interiorDesignerProfile, "whatsAppPhone", "whatsAppPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.interiorDesignerProfile = interiorDesignerProfile;
+        }
+        if (profileInput.architectProfile !== undefined) {
+            const architectProfile = sanitizeArchitectProfile(profileInput.architectProfile);
+            if (!architectProfile) return res.status(400).json({ success: false, message: "Check the architect profile fields and repeater entries before saving." });
+            profileInput.architectProfile = architectProfile;
+        }
+        if (profileInput.makeupArtistProfile !== undefined) {
+            const makeupArtistProfile = sanitizeMakeupArtistProfile(profileInput.makeupArtistProfile);
+            if (!makeupArtistProfile) return res.status(400).json({ success: false, message: "Check the makeup artist profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(makeupArtistProfile, "bookingContactPhone", "bookingContactPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.makeupArtistProfile = makeupArtistProfile;
+        }
+        if (profileInput.physiotherapistProfile !== undefined) {
+            const physiotherapistProfile = sanitizePhysiotherapistProfile(profileInput.physiotherapistProfile);
+            if (!physiotherapistProfile) return res.status(400).json({ success: false, message: "Check the physiotherapist profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(physiotherapistProfile, "whatsAppPhone", "whatsAppPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.physiotherapistProfile = physiotherapistProfile;
+        }
+        if (profileInput.licAgentProfile !== undefined) {
+            const licAgentProfile = sanitizeLICAgentProfile(profileInput.licAgentProfile);
+            if (!licAgentProfile) return res.status(400).json({ success: false, message: "Check the LIC agent profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(licAgentProfile, "whatsAppPhone", "whatsAppPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.licAgentProfile = licAgentProfile;
+        }
+        if (profileInput.dentistProfile !== undefined) {
+            const dentistProfile = sanitizeDentistProfile(profileInput.dentistProfile);
+            if (!dentistProfile) return res.status(400).json({ success: false, message: "Check the dentist profile fields and repeater entries before saving." });
+            const bookingPhoneError = normalizePhonePair(dentistProfile, "whatsAppPhone", "whatsAppPhoneCountryCode");
+            if (bookingPhoneError) return res.status(400).json({ success: false, message: bookingPhoneError });
+            profileInput.dentistProfile = dentistProfile;
+        }
+        if (profileInput.engineerProfile !== undefined) {
+            const engineerProfile = sanitizeEngineerProfile(profileInput.engineerProfile);
+            if (!engineerProfile) return res.status(400).json({ success: false, message: "Check the engineer profile fields and repeater entries before saving." });
+            profileInput.engineerProfile = engineerProfile;
+        }
+        if (profileInput.financialAdvisorProfile !== undefined) {
+            const financialAdvisorProfile = sanitizeFinancialAdvisorProfile(profileInput.financialAdvisorProfile);
+            if (!financialAdvisorProfile) return res.status(400).json({ success: false, message: "Check the financial advisor profile fields and repeater entries before saving." });
+            profileInput.financialAdvisorProfile = financialAdvisorProfile;
+        }
+        if (profileInput.insuranceAgentProfile !== undefined) {
+            const insuranceAgentProfile = sanitizeInsuranceAgentProfile(profileInput.insuranceAgentProfile);
+            if (!insuranceAgentProfile) return res.status(400).json({ success: false, message: "Check the insurance agent profile fields and repeater entries before saving." });
+            const whatsAppPhoneError = normalizePhonePair(insuranceAgentProfile, "whatsAppPhone", "whatsAppPhoneCountryCode");
+            if (whatsAppPhoneError) return res.status(400).json({ success: false, message: whatsAppPhoneError });
+            const contactPhoneError = normalizePhonePair(insuranceAgentProfile, "contactNumber", "contactNumberCountryCode");
+            if (contactPhoneError) return res.status(400).json({ success: false, message: contactPhoneError });
+            profileInput.insuranceAgentProfile = insuranceAgentProfile;
+        }
+        if (profileInput.astrologerProfile !== undefined) {
+            const astrologerProfile = sanitizeAstrologerProfile(profileInput.astrologerProfile);
+            if (!astrologerProfile) return res.status(400).json({ success: false, message: "Check the astrologer profile fields and repeater entries before saving." });
+            const whatsAppPhoneError = normalizePhonePair(astrologerProfile, "whatsAppPhone", "whatsAppPhoneCountryCode");
+            if (whatsAppPhoneError) return res.status(400).json({ success: false, message: whatsAppPhoneError });
+            profileInput.astrologerProfile = astrologerProfile;
+        }
+        if (profileInput.graphicDesignerProfile !== undefined) {
+            const graphicDesignerProfile = sanitizeGraphicDesignerProfile(profileInput.graphicDesignerProfile);
+            if (!graphicDesignerProfile) return res.status(400).json({ success: false, message: "Check the graphic designer profile fields and repeater entries before saving." });
+            const whatsAppPhoneError = normalizePhonePair(graphicDesignerProfile, "whatsAppPhone", "whatsAppPhoneCountryCode");
+            if (whatsAppPhoneError) return res.status(400).json({ success: false, message: whatsAppPhoneError });
+            profileInput.graphicDesignerProfile = graphicDesignerProfile;
+        }
         const profilePhoneError = normalizePhonePair(profileInput, "contactPhone", "contactPhoneCountryCode");
         if (profilePhoneError) return res.status(400).json({ success: false, message: profilePhoneError });
         for (const experience of profileInput.experience || []) {

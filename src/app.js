@@ -27,8 +27,12 @@ if (configuration.node_env === "production") {
 // SECURITY MIDDLEWARE
 app.use(helmet());
 
+const allowedClientOrigins = String(configuration.clientUrl || "").split(",").map((value) => {
+    try { return new URL(value.trim()).origin; } catch { return ""; }
+}).filter(Boolean);
+
 app.use(cors({
-    origin: configuration.clientUrl?.split(",") || [],
+    origin: allowedClientOrigins,
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     allowedHeaders: ["Content-Type", "Authorization"]
@@ -130,6 +134,10 @@ app.use("/api/v1/admin/products", routes.adminProductRoutes);
 app.use("/api/v1/admin/blogs", routes.adminBlogRoutes);
 app.use("/api/v1/admin/dashboard", routes.adminDashboardRoutes);
 app.use("/api/v1/newsletter", routes.newsletterRoutes);
+app.use("/api/v1/contact", routes.contactRoutes);
+app.use("/api/v1/admin/leads", routes.adminLeadRoutes);
+app.use("/api/v1/admin/coupons", routes.adminCouponRoutes);
+app.use("/api/v1/coupons", routes.couponRoutes);
 
 
 // ERROR HANDLING

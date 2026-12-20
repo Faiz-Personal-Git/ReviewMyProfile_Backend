@@ -118,6 +118,14 @@ export async function getPurchaseIntent(req, res, next) {
             .populate("items.planId", "planName billingType setupPrice recurringPrice billingInterval features");
         if (!intent) return res.status(404).json({ success: false, message: "Purchase session is invalid, expired, or unavailable." });
         const items = (intent.items || []).map((item) => ({ product: item.productId, plan: item.planId, quantity: item.quantity, variant: item.variant }));
-        return res.status(200).json({ success: true, data: { status: intent.status, product: intent.productId || intent.packageId, plan: intent.planId, items } });
+        const subtotal = items.length
+            ? items.reduce((sum, item) => sum + Number(item.product?.price || item.plan?.setupPrice || 0) * Number(item.quantity || 1), 0)
+            : Number(intent.productId?.price || intent.planId?.setupPrice || 0);
+        return res.status(200).json({ success: true, data: {
+            status: intent.status, product: intent.productId || intent.packageId, plan: intent.planId, items,
+            couponEligible: !intent.planId && !intent.packageId && (intent.items || []).every((item) => !item.planId),
+            subtotal, discountAmount: Number(intent.discountAmount || 0), totalAmount: Math.max(0, subtotal - Number(intent.discountAmount || 0)),
+            coupon: intent.couponCode ? { code: intent.couponCode, discountAmount: Number(intent.discountAmount || 0) } : null
+        } });
     } catch (error) { next(error); }
 }
