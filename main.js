@@ -10,8 +10,23 @@ import { assertContactDataEncryptionConfigured } from "./src/utils/contactDataEn
 
 const PORT = configuration.port || 5000;
 
+const assertRuntimeSecurityConfig = () => {
+    if (!configuration.jwtSecret || configuration.jwtSecret.length < 32) {
+        throw new Error("JWT_SECRET must be set and at least 32 characters long.");
+    }
+    if (configuration.node_env === "production") {
+        if (!configuration.cookieSecret || configuration.cookieSecret.length < 32) {
+            throw new Error("COOKIE_SECRET must be set and at least 32 characters long in production.");
+        }
+        if (!process.env.TURNSTILE_SECRET_KEY?.trim()) {
+            console.warn("WARNING: TURNSTILE_SECRET_KEY is not set. Human verification on public forms will return 503.");
+        }
+    }
+};
+
 const startServer = async () => {
     try {
+        assertRuntimeSecurityConfig();
         assertContactDataEncryptionConfigured();
         await connectDB();
         await syncPackageCatalog();

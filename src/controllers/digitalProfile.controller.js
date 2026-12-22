@@ -17,6 +17,7 @@ import Package from "../models/package.model.js";
 import Subscription from "../models/subscription.model.js";
 import User from "../models/user.model.js";
 import { configuration } from "../config/configuration.js";
+import { isHoneypotTriggered } from "../middlewares/security.middleware.js";
 import { verifyTurnstileToken } from "../services/turnstile.service.js";
 import { getOwnedProductOrder } from "./googleReviewDashboard.controller.js";
 
@@ -1152,6 +1153,9 @@ export async function trackPublicDigitalProfileEvent(req, res, next) {
 
 export async function captureDigitalProfileLead(req, res, next) {
     try {
+        if (isHoneypotTriggered(req.body)) {
+            return res.status(201).json({ success: true, message: "Thanks — your message has been sent." });
+        }
         const { profile, ended } = await getAvailablePublicProfile(req.params.slug);
         if (ended) return res.status(410).json({ success: false, message: "This profile is no longer active." });
         if (!profile) return res.status(404).json({ success: false, message: "This profile is unavailable." });

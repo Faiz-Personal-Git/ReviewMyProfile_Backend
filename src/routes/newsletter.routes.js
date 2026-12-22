@@ -1,16 +1,15 @@
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { adminSensitiveLimiter, newsletterSubscribeLimiter, newsletterUnsubscribeLimiter } from "../middlewares/rateLimit.middleware.js";
 import { listNewsletterSubscribers, sendNewsletter, subscribeToNewsletter, unsubscribeFromNewsletter } from "../controllers/newsletter.controller.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { authorizeSuperAdmin } from "../middlewares/role.middleware.js";
 
 const router = Router();
-const subscribeLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false, message: { success: false, message: "Too many subscription attempts. Please try again later." } });
 
-router.post("/subscribe", subscribeLimiter, subscribeToNewsletter);
-router.get("/unsubscribe/:token", unsubscribeFromNewsletter);
-router.post("/unsubscribe/:token", unsubscribeFromNewsletter);
+router.post("/subscribe", newsletterSubscribeLimiter, subscribeToNewsletter);
+router.get("/unsubscribe/:token", newsletterUnsubscribeLimiter, unsubscribeFromNewsletter);
+router.post("/unsubscribe/:token", newsletterUnsubscribeLimiter, unsubscribeFromNewsletter);
 router.get("/subscribers", authenticate, authorizeSuperAdmin, listNewsletterSubscribers);
-router.post("/send", authenticate, authorizeSuperAdmin, sendNewsletter);
+router.post("/send", authenticate, authorizeSuperAdmin, adminSensitiveLimiter, sendNewsletter);
 
 export default router;

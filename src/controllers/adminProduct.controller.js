@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Product from "../models/product.model.js";
+import { isValidHttpUrl } from "../middlewares/security.middleware.js";
 import sharp from "sharp";
 import { randomBytes } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
@@ -24,9 +25,13 @@ function productInput(body = {}) {
     }
     if (input.category?.length > 80 || input.badge?.length > 60 || input.description?.length > 2000) throw Object.assign(new Error("Category, badge or description exceeds its allowed length."), { statusCode: 400 });
     if (input.images !== undefined) {
-        if (!Array.isArray(input.images) || input.images.length > 30 || input.images.some((item) => typeof item !== "string" || item.trim().length > 1000)) throw Object.assign(new Error("Add up to 30 valid image paths."), { statusCode: 400 });
+        const isSafeImagePath = (item) => item.startsWith("/uploads/") || isValidHttpUrl(item, { allowEmpty: false });
+        if (!Array.isArray(input.images) || input.images.length > 30 || input.images.some((item) => typeof item !== "string" || item.trim().length > 1000 || (item.trim() && !isSafeImagePath(item.trim())))) throw Object.assign(new Error("Add up to 30 valid image paths."), { statusCode: 400 });
         input.images = input.images.map((item) => item.trim()).filter(Boolean);
         input.image = input.image || input.images[0] || "";
+    }
+    if (input.image && !input.image.startsWith("/uploads/") && !isValidHttpUrl(input.image, { allowEmpty: false })) {
+        throw Object.assign(new Error("Product image must be a valid upload path or http(s) URL."), { statusCode: 400 });
     }
     if (input.features !== undefined) {
         if (!Array.isArray(input.features) || input.features.length > 30 || input.features.some((item) => typeof item !== "string" || item.length > 300)) throw Object.assign(new Error("Add up to 30 valid product features."), { statusCode: 400 });

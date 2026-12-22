@@ -436,6 +436,7 @@ export async function getSocialMediaInsights(req, res, next) {
 export async function trackSocialProfileClick(req, res, next) {
     try {
         const key = String(req.params.publicCode || "").toLowerCase();
+        if (!/^[a-z0-9.-]{2,64}$/i.test(key)) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         const slugProfile = await SocialProfile.findOne({ slug: key }).select("orderId userId");
         const card = await ReviewCard.findOne({ cardType: "social_media", ...(slugProfile ? { orderId: slugProfile.orderId, userId: slugProfile.userId } : { publicCode: key }) }).select("_id orderId userId status");
         if (!card || ["inactive", "blocked", "lost", "replaced"].includes(card.status)) return res.status(404).json({ success: false, message: "This profile is unavailable." });
@@ -456,6 +457,7 @@ export async function trackSocialProfileClick(req, res, next) {
 export async function getPublicSocialProfile(req, res, next) {
     try {
         const key = String(req.params.publicCode || "").toLowerCase();
+        if (!/^[a-z0-9.-]{2,64}$/i.test(key)) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         const matchedProfile = await SocialProfile.findOne({ slug: key }).select("orderId userId");
         const card = await ReviewCard.findOne({ cardType: "social_media", ...(matchedProfile ? { orderId: matchedProfile.orderId, userId: matchedProfile.userId } : { publicCode: key }) });
         if (!card || ["inactive", "blocked", "lost", "replaced"].includes(card.status)) return res.status(404).json({ success: false, message: "This profile is unavailable." });

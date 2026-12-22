@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import NewsletterSubscriber from "../models/newsletterSubscriber.model.js";
+import { configuration } from "../config/configuration.js";
+import { isHoneypotTriggered } from "../middlewares/security.middleware.js";
 import { sendEmail } from "../services/email.service.js";
 
 function inputError(message) { return Object.assign(new Error(message), { statusCode: 400 }); }
@@ -36,6 +38,9 @@ function cleanNewsletterHtml(value, assetOrigin) {
 
 export async function subscribeToNewsletter(req, res, next) {
     try {
+        if (isHoneypotTriggered(req.body)) {
+            return res.status(201).json({ success: true, message: "You’re subscribed. Watch your inbox for Blinq updates." });
+        }
         const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
         if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ success: false, message: "Enter a valid email address." });
         await NewsletterSubscriber.findOneAndUpdate(
@@ -63,12 +68,16 @@ export async function listNewsletterSubscribers(req, res, next) {
 
 export async function unsubscribeFromNewsletter(req, res, next) {
     try {
+        const token = typeof req.params.token === "string" ? req.params.token.trim() : "";
+        if (!/^[a-f\d]{32,128}$/i.test(token)) {
+            return res.status(200).type("html").send("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Subscription updated · Blinq</title><body style=\"font:16px Arial,sans-serif;padding:48px;color:#20352b\"><h1>Subscription updated</h1><p>This email is already unsubscribed or the link has expired.</p></body></html>");
+        }
         if (req.method === "GET") {
-            const exists = await NewsletterSubscriber.exists({ unsubscribeToken: req.params.token, isSubscribed: true });
+            const exists = await NewsletterSubscriber.exists({ unsubscribeToken: token, isSubscribed: true });
             if (!exists) return res.status(200).type("html").send("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Subscription updated · Blinq</title><body style=\"font:16px Arial,sans-serif;padding:48px;color:#20352b\"><h1>Subscription updated</h1><p>This email is already unsubscribed or the link has expired.</p></body></html>");
             return res.status(200).type("html").send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsubscribe · Blinq</title><body style="margin:0;background:#f3f5f2;font:16px Arial,sans-serif;color:#20352b;display:grid;min-height:100vh;place-items:center"><main style="max-width:460px;margin:24px;padding:36px;border-radius:18px;background:white;text-align:center"><strong style="color:#1b503a">Blinq</strong><h1>Unsubscribe from Blinq updates?</h1><p style="line-height:1.6;color:#66736a">Confirm below to stop receiving newsletter emails.</p><form method="post"><button style="border:0;border-radius:8px;padding:12px 18px;background:#20382c;color:white;font-size:15px;cursor:pointer">Unsubscribe</button></form></main></body></html>`);
         }
-        const subscriber = await NewsletterSubscriber.findOneAndUpdate({ unsubscribeToken: req.params.token, isSubscribed: true }, { $set: { isSubscribed: false } });
+        const subscriber = await NewsletterSubscriber.findOneAndUpdate({ unsubscribeToken: token, isSubscribed: true }, { $set: { isSubscribed: false } });
         const heading = subscriber ? "You’re unsubscribed" : "Subscription updated";
         const message = subscriber ? "You will no longer receive Blinq newsletter emails." : "This email is already unsubscribed or the link has expired.";
         return res.status(200).type("html").send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} · Blinq</title><body style="margin:0;background:#f3f5f2;font:16px Arial,sans-serif;color:#20352b;display:grid;min-height:100vh;place-items:center"><main style="max-width:460px;margin:24px;padding:36px;border-radius:18px;background:white;text-align:center"><strong style="color:#1b503a">Blinq</strong><h1>${heading}</h1><p style="line-height:1.6;color:#66736a">${message}</p></main></body></html>`);
@@ -80,7 +89,10 @@ export async function sendNewsletter(req, res, next) {
         const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
         const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
         const subscriberIds = Array.isArray(req.body?.subscriberIds) ? [...new Set(req.body.subscriberIds.map(String))] : [];
-        const apiOrigin = process.env.PUBLIC_API_URL?.trim() ? new URL(process.env.PUBLIC_API_URL.trim()).origin : `${req.protocol}://${req.get("host")}`;
+        const fallbackOrigin = String(configuration.clientUrl || "").split(",")[0]?.trim() || "http://localhost:5173";
+        const apiOrigin = process.env.PUBLIC_API_URL?.trim()
+            ? new URL(process.env.PUBLIC_API_URL.trim()).origin
+            : new URL(fallbackOrigin).origin;
         const htmlMessage = cleanNewsletterHtml(message, apiOrigin);
         const plainMessage = htmlMessage.replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/\s+/g, " ").trim();
 

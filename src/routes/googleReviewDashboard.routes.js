@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { receiveLogoUpload } from "../middlewares/logoUpload.middleware.js";
+import { availabilityCheckLimiter, uploadLimiter } from "../middlewares/rateLimit.middleware.js";
 import { uploadBusinessLogo } from "../controllers/businessLogo.controller.js";
 import { getGoogleReviewPlanHistory } from "../controllers/googleReviewAnalytics.controller.js";
 import { getGoogleReviewInsights } from "../controllers/googleReviewInsights.controller.js";
@@ -15,10 +16,10 @@ import {
 const router = Router();
 router.use(authenticate);
 router.get("/dashboard", getGoogleReviewDashboard);
-router.get("/slug-availability", checkGoogleReviewSlugAvailability);
+router.get("/slug-availability", availabilityCheckLimiter, checkGoogleReviewSlugAvailability);
 router.put("/setup", saveGoogleReviewSetup);
 router.post("/order", placeGoogleReviewOrder);
-router.post("/logo", receiveLogoUpload, uploadBusinessLogo);
+router.post("/logo", uploadLimiter, receiveLogoUpload, uploadBusinessLogo);
 router.get("/insights", getGoogleReviewInsights);
 router.get("/plan", getGoogleReviewPlanHistory);
 router.post("/plan/cancel", cancelGoogleReviewSubscription);

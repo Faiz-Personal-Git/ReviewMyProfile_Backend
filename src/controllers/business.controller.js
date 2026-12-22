@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Business from "../models/business.model.js";
+import { isValidHttpUrl } from "../middlewares/security.middleware.js";
 
 const businessFields = [
     "businessName",
@@ -26,6 +27,26 @@ const pickBusinessFields = (body) => Object.fromEntries(
         .map((field) => [field, body[field]])
 );
 
+function validateBusinessFields(fields) {
+    if (fields.businessName !== undefined) {
+        if (typeof fields.businessName !== "string" || !fields.businessName.trim() || fields.businessName.trim().length > 160) {
+            return "Business name must be between 1 and 160 characters.";
+        }
+        fields.businessName = fields.businessName.trim();
+    }
+    for (const urlField of ["website", "googleReviewUrl"]) {
+        if (fields[urlField] !== undefined && !isValidHttpUrl(fields[urlField])) {
+            return `${urlField === "website" ? "Website" : "Google review link"} must be a valid http:// or https:// URL.`;
+        }
+    }
+    if (fields.logo !== undefined) {
+        if (typeof fields.logo !== "string" || (fields.logo.trim() && !fields.logo.trim().startsWith("/uploads/logos/") && !isValidHttpUrl(fields.logo))) {
+            return "Logo must be a valid image path or URL.";
+        }
+    }
+    return null;
+}
+
 export const createBusiness = async (req, res, next) => {
     try {
         const { businessName } = req.body;
@@ -34,9 +55,15 @@ export const createBusiness = async (req, res, next) => {
             return res.status(400).json({ success: false, message: "Business name is required" });
         }
 
+        const fields = pickBusinessFields(req.body);
+        fields.businessName = businessName.trim();
+        const validationError = validateBusinessFields(fields);
+        if (validationError) {
+            return res.status(400).json({ success: false, message: validationError });
+        }
+
         const business = await Business.create({
-            ...pickBusinessFields(req.body),
-            businessName: businessName.trim(),
+            ...fields,
             userId: req.user.id
         });
 
@@ -93,11 +120,9 @@ export const updateBusiness = async (req, res, next) => {
             return res.status(400).json({ success: false, message: "At least one valid field is required for update" });
         }
 
-        if (updates.businessName !== undefined) {
-            if (typeof updates.businessName !== "string" || !updates.businessName.trim()) {
-                return res.status(400).json({ success: false, message: "Business name cannot be empty" });
-            }
-            updates.businessName = updates.businessName.trim();
+        const validationError = validateBusinessFields(updates);
+        if (validationError) {
+            return res.status(400).json({ success: false, message: validationError });
         }
 
         const business = await Business.findOneAndUpdate(

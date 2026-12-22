@@ -12,6 +12,7 @@ import {
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { authorizeAdmin } from "../middlewares/role.middleware.js";
 import { receiveProfilePhotoUpload } from "../middlewares/logoUpload.middleware.js";
+import { passwordChangeLimiter, signUpLimiter, uploadLimiter } from "../middlewares/rateLimit.middleware.js";
 import { changeMyPassword, getMyProfile, updateMyProfile, uploadMyProfilePhoto } from "../controllers/profile.controller.js";
 import { getMyCardOrders, getMyDashboards } from "../controllers/accountDashboard.controller.js";
 import { getMyShippingAddress, saveMyShippingAddress } from "../controllers/shippingAddress.controller.js";
@@ -19,13 +20,13 @@ import { getMyShippingAddress, saveMyShippingAddress } from "../controllers/ship
 const router = Router();
 
 // Public route
-router.post("/signup", createUser);
+router.post("/signup", signUpLimiter, createUser);
 
 // Signed-in user's own account profile
 router.get("/profile", authenticate, getMyProfile);
 router.patch("/profile", authenticate, updateMyProfile);
-router.patch("/profile/password", authenticate, changeMyPassword);
-router.post("/profile/photo", authenticate, receiveProfilePhotoUpload, uploadMyProfilePhoto);
+router.patch("/profile/password", authenticate, passwordChangeLimiter, changeMyPassword);
+router.post("/profile/photo", authenticate, uploadLimiter, receiveProfilePhotoUpload, uploadMyProfilePhoto);
 router.get("/dashboards", authenticate, getMyDashboards);
 router.get("/card-orders", authenticate, getMyCardOrders);
 router.get("/shipping-address", authenticate, getMyShippingAddress);

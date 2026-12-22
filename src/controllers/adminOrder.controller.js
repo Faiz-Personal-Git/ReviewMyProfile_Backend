@@ -11,9 +11,9 @@ export async function getAdminOrders(req, res, next) {
         const orders = await Order.find({ renewalOfOrderId: null, $or: [{ billingType: "recurring" }, { billingType: "one_time", paymentStatus: "paid" }] })
             .populate("userId", "name email phone")
             .populate("planId", "planName recurringPrice billingInterval")
-            .populate("productId", "name slug")
+            .populate("productId", "name slug image")
             .populate("packageId", "name slug")
-            .populate("lineItems.productId", "name slug")
+            .populate("lineItems.productId", "name slug image")
             .populate("lineItems.planId", "planName")
             .sort({ createdAt: -1 }).limit(250);
         const ids = orders.map((order) => order._id);

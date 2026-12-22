@@ -15,17 +15,17 @@ export const createUser = async (req, res, next) => {
             return res.status(400).json({ success: false, message: "Accept the Privacy Policy and Terms & Conditions to create your account." });
         }
 
-        if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim() || typeof phone !== "string" || !phone.trim() || !password) {
+        if (typeof name !== "string" || !name.trim() || name.trim().length > 120 || typeof email !== "string" || !email.trim() || email.trim().length > 254 || typeof phone !== "string" || !phone.trim() || !password) {
             return res.status(400).json({
                 success: false,
                 message: "Name, email, phone number and password are required"
             });
         }
 
-        if (typeof password !== "string" || password.length < 8) {
+        if (typeof password !== "string" || password.length < 8 || password.length > 128) {
             return res.status(400).json({
                 success: false,
-                message: "Password must be at least 8 characters"
+                message: "Password must be between 8 and 128 characters"
             });
         }
 
@@ -203,10 +203,10 @@ export const updateUser = async (req, res, next) => {
         }
 
         if (name !== undefined) {
-            if (typeof name !== "string" || !name.trim()) {
+            if (typeof name !== "string" || !name.trim() || name.trim().length > 120) {
                 return res.status(400).json({
                     success: false,
-                    message: "Name cannot be empty"
+                    message: "Name must be between 1 and 120 characters"
                 });
             }
 
@@ -222,6 +222,12 @@ export const updateUser = async (req, res, next) => {
             }
 
             const normalizedEmail = email.toLowerCase().trim();
+            if (normalizedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Enter a valid email address."
+                });
+            }
 
             const existingUser = await User.findByEmail(normalizedEmail);
 

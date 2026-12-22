@@ -1,4 +1,5 @@
 import ContactLead from "../models/contactLead.model.js";
+import { isHoneypotTriggered } from "../middlewares/security.middleware.js";
 import { sendEmail } from "../services/email.service.js";
 import { verifyTurnstileToken } from "../services/turnstile.service.js";
 
@@ -10,6 +11,9 @@ function escapeHtml(value) {
 
 export async function submitContactLead(req, res, next) {
     try {
+        if (isHoneypotTriggered(req.body)) {
+            return res.status(201).json({ success: true, message: "Thanks for contacting Blinq. We’ll get back to you soon." });
+        }
         const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
         const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
         const phone = typeof req.body?.phone === "string" ? req.body.phone.replace(/\D/g, "") : "";

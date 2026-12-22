@@ -1,9 +1,10 @@
 import bcrypt from "bcryptjs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
+import RefreshSession from "../models/refreshSession.model.js";
 import User from "../models/user.model.js";
 import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
 
@@ -40,11 +41,11 @@ export async function updateMyProfile(req, res, next) {
         const user = await User.findById(req.user.id);
         if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
         if (name !== undefined) {
-            if (typeof name !== "string" || !name.trim()) return res.status(400).json({ success: false, message: "Name cannot be empty." });
+            if (typeof name !== "string" || !name.trim() || name.trim().length > 120) return res.status(400).json({ success: false, message: "Enter a valid name (up to 120 characters)." });
             user.name = name.trim();
         }
         if (email !== undefined) {
-            if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+            if (typeof email !== "string" || email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
                 return res.status(400).json({ success: false, message: "Enter a valid email address." });
             }
             const normalizedEmail = email.trim().toLowerCase();
@@ -84,10 +85,10 @@ export async function updateMyProfile(req, res, next) {
 export async function changeMyPassword(req, res, next) {
     try {
         const { currentPassword, newPassword } = req.body || {};
-        if (typeof currentPassword !== "string" || !currentPassword || typeof newPassword !== "string" || !newPassword) {
+        if (typeof currentPassword !== "string" || !currentPassword || currentPassword.length > 128 || typeof newPassword !== "string" || !newPassword) {
             return res.status(400).json({ success: false, message: "Enter your current password and a new password." });
         }
-        if (newPassword.length < 8) return res.status(400).json({ success: false, message: "New password must be at least 8 characters." });
+        if (newPassword.length < 8 || newPassword.length > 128) return res.status(400).json({ success: false, message: "New password must be between 8 and 128 characters." });
 
         const user = await User.findById(req.user.id).select("+password");
         if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
@@ -100,6 +101,15 @@ export async function changeMyPassword(req, res, next) {
 
         user.password = await bcrypt.hash(newPassword, 12);
         await user.save();
+
+        // Revoke all other active refresh sessions on password change.
+        const currentRefreshToken = req.cookies?.blinq_refresh;
+        const revokeFilter = { userId: user._id, revokedAt: null };
+        if (typeof currentRefreshToken === "string" && currentRefreshToken.length >= 32) {
+            revokeFilter.tokenHash = { $ne: createHash("sha256").update(currentRefreshToken).digest("hex") };
+        }
+        await RefreshSession.updateMany(revokeFilter, { $set: { revokedAt: new Date() } });
+
         return res.status(200).json({ success: true, message: "Password changed successfully." });
     } catch (error) {
         next(error);

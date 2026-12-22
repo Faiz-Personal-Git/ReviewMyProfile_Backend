@@ -112,19 +112,21 @@ function passwordResetUrl(token) {
 export const requestPasswordReset = async (req, res, next) => {
     try {
         const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
             return res.status(400).json({ success: false, message: "Enter a valid email address." });
         }
 
-        const user = await User.findByEmail(email);
-        if (!user) {
-            return res.status(404).json({ success: false, message: "No account exists with this email address." });
-        }
-        if (!user.isActive) {
-            return res.status(403).json({ success: false, message: "This account is inactive. Please contact support." });
-        }
         if (!process.env.RESEND_API_KEY) {
             return res.status(503).json({ success: false, message: "Password reset email is not configured yet." });
+        }
+
+        const genericSuccessMessage = "If an account uses that email, a reset link has been sent.";
+        const user = await User.findByEmail(email);
+        if (!user || !user.isActive) {
+            return res.status(200).json({
+                success: true,
+                message: genericSuccessMessage
+            });
         }
 
         const token = randomBytes(32).toString("hex");
@@ -148,7 +150,7 @@ export const requestPasswordReset = async (req, res, next) => {
 
         return res.status(200).json({
             success: true,
-            message: `Password reset link sent to ${email}.`
+            message: genericSuccessMessage
         });
     } catch (error) {
         next(error);
@@ -179,20 +181,28 @@ export const resetPassword = async (req, res, next) => {
         if (!/^[a-f\d]{64}$/i.test(token)) {
             return res.status(400).json({ success: false, message: "This password reset link is invalid or expired." });
         }
-        if (typeof password !== "string" || password.length < 8) {
-            return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+        if (typeof password !== "string" || password.length < 8 || password.length > 128) {
+            return res.status(400).json({ success: false, message: "Password must be between 8 and 128 characters." });
         }
 
         const tokenHash = createHash("sha256").update(token).digest("hex");
         const hashedPassword = await bcrypt.hash(password, 12);
-        const result = await User.updateOne(
+        const updatedUser = await User.findOneAndUpdate(
             { passwordResetTokenHash: tokenHash, passwordResetExpiresAt: { $gt: new Date() }, isActive: true },
-            { $set: { password: hashedPassword }, $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } }
-        );
+            { $set: { password: hashedPassword }, $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } },
+            { new: true }
+        ).select("_id");
 
-        if (result.modifiedCount !== 1) {
+        if (!updatedUser) {
             return res.status(400).json({ success: false, message: "This password reset link is invalid or expired." });
         }
+
+        // Revoke all active refresh sessions so stolen sessions cannot persist after a password reset.
+        await RefreshSession.updateMany(
+            { userId: updatedUser._id, revokedAt: null },
+            { $set: { revokedAt: new Date() } }
+        );
+        clearRefreshCookie(res);
 
         return res.status(200).json({ success: true, message: "Password updated. Sign in with your new password." });
     } catch (error) {
@@ -206,7 +216,7 @@ export const signIn = async (req, res, next) => {
         const { identifier, email, phone, password } = req.body || {};
         const signInIdentifier = String(identifier ?? email ?? phone ?? "").trim();
 
-        if (!signInIdentifier || typeof password !== "string" || !password) {
+        if (!signInIdentifier || signInIdentifier.length > 254 || typeof password !== "string" || !password || password.length > 128) {
             return res.status(400).json({
                 success: false,
                 message: "Email or phone number and password are required"
@@ -281,9 +291,9 @@ export const requestSignInOtp = async (req, res, next) => {
         if (identifier.error) return res.status(400).json({ success: false, message: identifier.error });
         if (!identifier.email) return res.status(400).json({ success: false, message: "One-time sign-in codes are sent to email. Enter your email address." });
 
+        const genericOtpMessage = "If an account exists with this email, a one-time sign-in code has been sent.";
         const user = await findSignInUser(identifier, { includeSignInOtp: true });
-        if (!user) return res.status(404).json({ success: false, message: "No account was found with this email address." });
-        if (!user.isActive) return res.status(403).json({ success: false, message: "This account is inactive. Please contact support." });
+        if (!user || !user.isActive) return res.status(200).json({ success: true, message: genericOtpMessage });
 
         const lastSentAt = user.signInOtpLastSentAt ? new Date(user.signInOtpLastSentAt).getTime() : 0;
         if (Date.now() - lastSentAt < otpResendDelayMs) return res.status(429).json({ success: false, message: "Please wait before requesting another sign-in code." });
@@ -305,7 +315,7 @@ export const requestSignInOtp = async (req, res, next) => {
             throw emailError;
         }
 
-        return res.status(200).json({ success: true, message: "A one-time sign-in code was sent to your email." });
+        return res.status(200).json({ success: true, message: genericOtpMessage });
     } catch (error) {
         next(error);
     }

@@ -414,7 +414,6 @@ export async function verifyPurchaseCheckout(req, res, next) {
         const expectedAmount = Math.round(order.totalAmount * 100);
         if (gatewayPayment.order_id !== gatewayOrderId || Number(gatewayPayment.amount) !== expectedAmount || gatewayPayment.currency !== order.currency) return res.status(400).json({ success: false, message: "The payment does not match this card order." });
         if (gatewayPayment.status === "authorized") {
-            debugger;
             await razorpayRequest(`/payments/${encodeURIComponent(paymentId)}/capture`, { method: "POST", body: { amount: expectedAmount, currency: order.currency } });
             gatewayPayment = await razorpayRequest(`/payments/${encodeURIComponent(paymentId)}`);
         }
@@ -546,7 +545,6 @@ async function saveWebhookPayment({ order, userId, gatewaySubscriptionId = "", p
 
 export async function handleRazorpayWebhook(req, res, next) {
     try {
-        debugger;
         const webhookSecret = configuration.razorpayWebhookSecret;
         const signature = req.headers["x-razorpay-signature"];
         if (!webhookSecret) {
@@ -679,7 +677,6 @@ export async function handleRazorpayWebhook(req, res, next) {
         const isSuccessfulCharge = ["payment.captured", "subscription.charged"].includes(event);
         const isFailedCharge = ["payment.failed", "subscription.pending", "subscription.halted"].includes(event);
         if (paymentEntity && (isSuccessfulCharge || isFailedCharge || event === "subscription.authenticated")) {
-            debugger;
             await saveWebhookPayment({
                 order,
                 userId: subscription.userId,

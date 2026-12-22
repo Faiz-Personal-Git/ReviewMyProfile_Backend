@@ -1,6 +1,7 @@
-
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import User from "../models/user.model.js";
+import { configuration } from "../config/configuration.js";
 
 export const authenticate = async (req, res, next) => {
     try {
@@ -13,20 +14,35 @@ export const authenticate = async (req, res, next) => {
             });
         }
 
-        const token = authHeader.split(" ")[1];
+        const token = authHeader.slice(7).trim();
 
-        if (!token) {
+        if (!token || token.length > 2048) {
             return res.status(401).json({
                 success: false,
                 message: "Authentication required"
             });
         }
 
+        const secret = configuration.jwtSecret;
+        if (!secret) {
+            return res.status(503).json({
+                success: false,
+                message: "Authentication service is not configured"
+            });
+        }
+
         let decoded;
 
         try {
-            decoded = jwt.verify(token, process.env.JWT_SECRET);
-        } catch (error) {
+            decoded = jwt.verify(token, secret, { algorithms: ["HS256"] });
+        } catch {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid or expired token"
+            });
+        }
+
+        if (!decoded?.sub || !mongoose.isValidObjectId(decoded.sub)) {
             return res.status(401).json({
                 success: false,
                 message: "Invalid or expired token"
