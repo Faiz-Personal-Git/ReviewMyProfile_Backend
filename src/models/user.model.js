@@ -158,6 +158,12 @@ const userSchema = new mongoose.Schema(
         isActive: {
             type: Boolean,
             default: true
+        },
+
+        manualSegment: {
+            type: String,
+            enum: ["", "VIP", "Returning", "Wholesale", "At risk"],
+            default: ""
         }
     },
     {

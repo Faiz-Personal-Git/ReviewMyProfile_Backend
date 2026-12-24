@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { availabilityCheckLimiter, uploadLimiter } from "../middlewares/rateLimit.middleware.js";
-import { checkBusinessCompanySlugAvailability, checkDigitalProfileSlugAvailability, createBusinessTeamMember, getBusinessTeam, getDigitalProfileDashboard, getDigitalProfileInsights, getDigitalProfileLeads, saveDigitalProfile, setBusinessTeamMemberStatus, uploadBusinessDocument, uploadDigitalProfileMedia, uploadProfessionalResume } from "../controllers/digitalProfile.controller.js";
+import { bulkImportBusinessTeam, checkBusinessCompanySlugAvailability, checkDigitalProfileSlugAvailability, createBusinessTeamMember, deleteBusinessTeamMember, getBusinessTeam, getBusinessTeamAnalytics, getDigitalProfileDashboard, getDigitalProfileInsights, getDigitalProfileLeads, saveDigitalProfile, setBusinessTeamMemberStatus, updateBusinessTeamMember, updateBusinessTeamSettings, uploadBusinessDocument, uploadDigitalProfileMedia, uploadProfessionalResume } from "../controllers/digitalProfile.controller.js";
 import { receiveBusinessDocumentUpload, receiveResumeUpload, receiveSafetyTagPhotoUpload } from "../middlewares/logoUpload.middleware.js";
 
 const router = Router();
@@ -16,6 +16,11 @@ router.post("/:productSlug/media", uploadLimiter, receiveSafetyTagPhotoUpload, u
 router.post("/:productSlug/resume", uploadLimiter, receiveResumeUpload, uploadProfessionalResume);
 router.post("/:productSlug/documents", uploadLimiter, receiveBusinessDocumentUpload, uploadBusinessDocument);
 router.get("/business/team", getBusinessTeam);
+router.get("/business/team/analytics", getBusinessTeamAnalytics);
 router.post("/business/team", createBusinessTeamMember);
+router.post("/business/team/bulk-import", bulkImportBusinessTeam);
+router.patch("/business/team/settings", updateBusinessTeamSettings);
+router.patch("/business/team/:memberId", updateBusinessTeamMember);
 router.patch("/business/team/:memberId/status", setBusinessTeamMemberStatus);
+router.delete("/business/team/:memberId", deleteBusinessTeamMember);
 export default router;

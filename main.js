@@ -1,10 +1,12 @@
 
+import http from "node:http";
 import app from "./src/app.js";
 import connectDB from "./src/config/database.js";
 import { configuration } from "./src/config/configuration.js";
 import { startSubscriptionExpiryJob } from "./src/services/subscriptionExpiry.job.js";
 import { syncPackageCatalog } from "./src/services/packageCatalog.service.js";
 import { assertContactDataEncryptionConfigured } from "./src/utils/contactDataEncryption.js";
+import { initChatSocket } from "./src/services/chatSocket.service.js";
 
 
 
@@ -32,13 +34,17 @@ const startServer = async () => {
         await syncPackageCatalog();
         const stopSubscriptionExpiryJob = startSubscriptionExpiryJob();
 
-        const server = app.listen(PORT, () => {
+        const httpServer = http.createServer(app);
+        const io = initChatSocket(httpServer);
+
+        const server = httpServer.listen(PORT, () => {
             console.log(`
                 ========================================
                 Server Started Successfully
                 Environment: ${configuration.node_env}
                 Port: ${PORT}
                 URL: http://localhost:${PORT}
+                Socket.IO: Enabled
                 ========================================
             `);
         });
@@ -46,7 +52,7 @@ const startServer = async () => {
         // Graceful shutdown
         const shutdown = (signal) => {
             console.log(`${signal} received. Shutting down...`);
-
+            io.close();
             server.close(async () => {
                 const mongoose = await import("mongoose");
                 stopSubscriptionExpiryJob();

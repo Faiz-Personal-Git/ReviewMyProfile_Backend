@@ -161,3 +161,134 @@ export async function getGoogleReviewInsights(req, res, next) {
         next(error);
     }
 }
+
+export async function listGoogleReviewFeedback(req, res, next) {
+    try {
+        const order = await getOwnedGoogleReviewOrder(req.user.id);
+        if (!order) return res.status(403).json({ success: false, message: "An active Google Review Card subscription is required." });
+        const card = await ReviewCard.findOne({ orderId: order._id, userId: req.user.id }).select("_id businessId");
+        if (!card) {
+            return res.status(200).json({
+                success: true,
+                data: {
+                    summary: { total: 0, publishedCount: 0, needsModerationCount: 0, responseRate: 0, averageRating: 0 },
+                    distribution: [5, 4, 3, 2, 1].map((rating) => ({ rating, count: 0 })),
+                    reviews: [],
+                },
+            });
+        }
+
+        const reviews = await Feedback.find({ cardId: card._id })
+            .select("rating feedback reviewerName moderationStatus ownerReply repliedAt copyStatus googleRedirectedAt submissionStatus createdAt")
+            .sort({ createdAt: -1 })
+            .lean();
+
+        const normalized = reviews.map((r) => ({
+            ...r,
+            moderationStatus: r.moderationStatus || "published",
+        }));
+
+        const published = normalized.filter((r) => r.moderationStatus === "published");
+        const needsModerationCount = normalized.filter((r) =>
+            ["pending", "flagged"].includes(r.moderationStatus)
+        ).length;
+        const answeredCount = published.filter((r) => String(r.ownerReply || "").trim()).length;
+        const averageRating = published.length
+            ? Number((published.reduce((sum, r) => sum + Number(r.rating || 0), 0) / published.length).toFixed(1))
+            : 0;
+        const responseRate = published.length
+            ? Math.round((answeredCount / published.length) * 100)
+            : 0;
+
+        const counts = new Map();
+        for (const r of published) {
+            counts.set(r.rating, (counts.get(r.rating) || 0) + 1);
+        }
+        const distribution = [5, 4, 3, 2, 1].map((rating) => ({
+            rating,
+            count: counts.get(rating) || 0,
+        }));
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                summary: {
+                    total: normalized.length,
+                    publishedCount: published.length,
+                    needsModerationCount,
+                    responseRate,
+                    averageRating,
+                },
+                distribution,
+                reviews: normalized,
+            },
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function updateGoogleReviewFeedback(req, res, next) {
+    try {
+        const order = await getOwnedGoogleReviewOrder(req.user.id);
+        if (!order) return res.status(403).json({ success: false, message: "An active Google Review Card subscription is required." });
+        const card = await ReviewCard.findOne({ orderId: order._id, userId: req.user.id }).select("_id");
+        if (!card) return res.status(404).json({ success: false, message: "Review card not found." });
+
+        const item = await Feedback.findOne({ _id: req.params.id, cardId: card._id });
+        if (!item) return res.status(404).json({ success: false, message: "Feedback entry not found." });
+
+        const { moderationStatus, ownerReply } = req.body || {};
+        if (moderationStatus !== undefined) {
+            if (!["published", "pending", "flagged"].includes(moderationStatus)) {
+                return res.status(400).json({ success: false, message: "Choose published, pending, or flagged." });
+            }
+            item.moderationStatus = moderationStatus;
+        }
+        if (ownerReply !== undefined) {
+            const cleanReply = String(ownerReply || "").trim().slice(0, 1500);
+            item.ownerReply = cleanReply;
+            item.repliedAt = cleanReply ? new Date() : null;
+        }
+        await item.save();
+        return res.status(200).json({ success: true, message: "Review updated.", data: item });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function createManualGoogleReviewFeedback(req, res, next) {
+    try {
+        const order = await getOwnedGoogleReviewOrder(req.user.id);
+        if (!order) return res.status(403).json({ success: false, message: "An active Google Review Card subscription is required." });
+        const card = await ReviewCard.findOne({ orderId: order._id, userId: req.user.id }).select("_id businessId googleReviewUrl");
+        if (!card) return res.status(404).json({ success: false, message: "Complete your review card setup first." });
+
+        const rating = Number(req.body?.rating);
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+            return res.status(400).json({ success: false, message: "Select a rating between 1 and 5." });
+        }
+        const feedbackText = String(req.body?.feedback || "").trim().slice(0, 2000);
+        const reviewerName = String(req.body?.reviewerName || "").trim().slice(0, 120);
+        const moderationStatus = ["published", "pending", "flagged"].includes(req.body?.moderationStatus)
+            ? req.body.moderationStatus
+            : "published";
+
+        const created = await Feedback.create({
+            businessId: card.businessId,
+            cardId: card._id,
+            orderId: order._id,
+            rating,
+            feedback: feedbackText,
+            reviewerName,
+            moderationStatus,
+            googleReviewUrl: card.googleReviewUrl || "",
+            submissionStatus: "submitted",
+            copyStatus: "pending",
+        });
+
+        return res.status(201).json({ success: true, message: "Review added.", data: created });
+    } catch (error) {
+        next(error);
+    }
+}

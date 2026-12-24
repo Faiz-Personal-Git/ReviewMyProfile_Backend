@@ -55,6 +55,31 @@ const feedbackSchema = new mongoose.Schema(
         googleRedirectedAt: {
             type: Date,
             default: null
+        },
+
+        reviewerName: {
+            type: String,
+            trim: true,
+            default: "",
+            maxlength: 120
+        },
+
+        moderationStatus: {
+            type: String,
+            enum: ["published", "pending", "flagged"],
+            default: "published"
+        },
+
+        ownerReply: {
+            type: String,
+            trim: true,
+            default: "",
+            maxlength: 1500
+        },
+
+        repliedAt: {
+            type: Date,
+            default: null
         }
     },
     {

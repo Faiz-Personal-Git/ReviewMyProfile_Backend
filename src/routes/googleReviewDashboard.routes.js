@@ -4,7 +4,12 @@ import { receiveLogoUpload } from "../middlewares/logoUpload.middleware.js";
 import { availabilityCheckLimiter, uploadLimiter } from "../middlewares/rateLimit.middleware.js";
 import { uploadBusinessLogo } from "../controllers/businessLogo.controller.js";
 import { getGoogleReviewPlanHistory } from "../controllers/googleReviewAnalytics.controller.js";
-import { getGoogleReviewInsights } from "../controllers/googleReviewInsights.controller.js";
+import {
+    createManualGoogleReviewFeedback,
+    getGoogleReviewInsights,
+    listGoogleReviewFeedback,
+    updateGoogleReviewFeedback,
+} from "../controllers/googleReviewInsights.controller.js";
 import { cancelGoogleReviewSubscription } from "../controllers/payment.controller.js";
 import {
     getGoogleReviewDashboard,
@@ -21,6 +26,9 @@ router.put("/setup", saveGoogleReviewSetup);
 router.post("/order", placeGoogleReviewOrder);
 router.post("/logo", uploadLimiter, receiveLogoUpload, uploadBusinessLogo);
 router.get("/insights", getGoogleReviewInsights);
+router.get("/reviews", listGoogleReviewFeedback);
+router.post("/reviews", createManualGoogleReviewFeedback);
+router.patch("/reviews/:id", updateGoogleReviewFeedback);
 router.get("/plan", getGoogleReviewPlanHistory);
 router.post("/plan/cancel", cancelGoogleReviewSubscription);
 export default router;

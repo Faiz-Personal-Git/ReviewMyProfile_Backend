@@ -154,8 +154,10 @@ app.use("/api/v1/newsletter", routes.newsletterRoutes);
 app.use("/api/v1/contact", routes.contactRoutes);
 app.use("/api/v1/admin/leads", routes.adminLeadRoutes);
 app.use("/api/v1/admin/coupons", routes.adminCouponRoutes);
+app.use("/api/v1/admin/users", routes.adminUserRoutes);
 app.use("/api/v1/coupons", routes.couponRoutes);
 app.use("/api/v1/notifications", routes.notificationRoutes);
+app.use("/api/v1/chat", routes.chatRoutes);
 
 
 // ERROR HANDLING

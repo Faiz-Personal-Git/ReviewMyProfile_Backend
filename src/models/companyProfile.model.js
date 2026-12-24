@@ -33,6 +33,9 @@ const companyProfileSchema = new mongoose.Schema({
     faqs: { type: [mongoose.Schema.Types.Mixed], default: [] },
     documents: { type: [mongoose.Schema.Types.Mixed], default: [] },
     theme: { type: String, default: "clean" },
+    themeLocked: { type: Boolean, default: false },
+    lockedDesign: { type: mongoose.Schema.Types.Mixed, default: null },
+    leaverRedirectEnabled: { type: Boolean, default: true },
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 
