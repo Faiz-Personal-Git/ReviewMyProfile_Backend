@@ -36,8 +36,9 @@ const profileFields = new Set([
     "displayName", "profilePhoto", "coverPhoto", "headline", "bio", "about", "contact", "contactEmail", "contactPhone", "contactPhoneCountryCode", "website", "location",
     "socialLinks", "customLinks", "ctas", "gallery", "videos", "embeds", "files", "services", "faqs", "testimonials", "customFields", "products",
     "openingHours", "bookingUrl", "socialPosts", "emailSignature", "tagActions", "reviewCollectionEnabled", "reviewUrl", "leadCaptureEnabled", "language", "languages", "theme",
+    "serviceAreas", "mapEmbed", "mapUrl", "directionsUrl",
     "slug", "themeColor", "experience", "education", "skills", "certifications", "resumeUrl", "resumeFileName", "portfolio", "niche", "audience", "collaborationEmail", "companyName",
-    "designation", "dateOfBirth", "gender", "medicalInfo", "featuredContent", "vcardEnabled", "creatorPlatform", "creatorHandle", "appleMusicUrl",
+    "designation", "dateOfBirth", "gender", "medicalInfo", "featuredContent", "vcardEnabled", "creatorPlatform", "creatorHandle", "appleMusicUrl", "builderConfig",
     "professionCategory", "lawyerProfile", "panditProfile", "doctorProfile", "photographerProfile", "interiorDesignerProfile", "architectProfile", "makeupArtistProfile", "physiotherapistProfile", "licAgentProfile", "dentistProfile", "engineerProfile", "financialAdvisorProfile", "insuranceAgentProfile", "astrologerProfile", "graphicDesignerProfile"
 ]);
 const professionalCategoryIds = new Set(["lawyer", "doctor", "physiotherapist", "makeup-artist", "pandit", "photographer", "lic-agent", "interior-designer", "dentist", "engineer", "architect", "financial-advisor", "insurance-agent", "astrologer", "graphic-designer"]);
@@ -145,7 +146,7 @@ const graphicDesignerRepeaterFields = {
 };
 const companyFields = new Set([
     "companyName", "slug", "logo", "coverImages", "tagline", "about", "description", "services", "products", "gallery", "videos", "articles", "testimonials", "contact",
-    "location", "openingHours", "socialLinks", "customLinks", "ctas", "bookingUrl", "embeds", "faqs", "documents", "theme"
+    "location", "serviceAreas", "mapEmbed", "mapUrl", "directionsUrl", "openingHours", "socialLinks", "customLinks", "ctas", "bookingUrl", "embeds", "faqs", "documents", "theme"
 ]);
 const businessUserFields = new Set(["displayName", "slug", "designation", "dateOfBirth", "gender", "contactEmail", "contactPhone", "contactPhoneCountryCode", "profilePhoto", "bio", "medicalInfo", "experience", "education", "certifications"]);
 const businessDocumentTypes = new Set(["Company Profile / Brochure", "Pitch Deck / Investor Deck", "Product Catalog", "Portfolio", "Resume / CV (PDF)", "Client Testimonials", "Service Menu / Rate Card", "Awards & Recognition", "Work Samples / Case Studies", "Training Certificates", "Recommendation Letters", "GST Certificate", "ISO / Compliance Certificates", "User Manuals", "Others"]);
@@ -754,6 +755,18 @@ export async function saveDigitalProfile(req, res, next) {
         const profileInput = safeObject(req.body?.profile, profileFields);
         if (!profileInput) return res.status(400).json({ success: false, message: "Profile content is too large. Reduce large text or media lists and save again." });
         if (profileInput.professionCategory && !professionalCategoryIds.has(profileInput.professionCategory)) return res.status(400).json({ success: false, message: "Choose a valid professional category." });
+        if (context.productSlug === "professional-profile") {
+            const existingCategory = String(context.profile.data?.professionCategory || "").trim();
+            if (existingCategory) {
+                if (profileInput.professionCategory && profileInput.professionCategory !== existingCategory) {
+                    return res.status(409).json({
+                        success: false,
+                        message: "Your profession category is locked and cannot be changed once selected.",
+                    });
+                }
+                profileInput.professionCategory = existingCategory;
+            }
+        }
         if (profileInput.lawyerProfile !== undefined) {
             const lawyerProfile = sanitizeLawyerProfile(profileInput.lawyerProfile);
             if (!lawyerProfile) return res.status(400).json({ success: false, message: "Check the lawyer profile fields and repeater entries before saving." });
@@ -868,6 +881,14 @@ export async function saveDigitalProfile(req, res, next) {
             if (profileInput.gender && !["Female", "Male", "Non-binary", "Prefer not to say"].includes(profileInput.gender)) return res.status(400).json({ success: false, message: "Choose a valid gender option." });
             if (profileInput.medicalInfo && String(profileInput.medicalInfo).length > 5000) return res.status(400).json({ success: false, message: "Medical information must be 5,000 characters or fewer." });
         }
+        if (profileInput.builderConfig !== undefined) {
+            if (!profileInput.builderConfig || typeof profileInput.builderConfig !== "object" || Array.isArray(profileInput.builderConfig)) {
+                return res.status(400).json({ success: false, message: "Invalid profile builder configuration." });
+            }
+            if (JSON.stringify(profileInput.builderConfig).length > 150000) {
+                return res.status(400).json({ success: false, message: "Profile builder configuration is too large." });
+            }
+        }
         const submittedSlug = typeof profileInput.slug === "string" ? profileInput.slug.trim().toLowerCase() : "";
         let requestedSlug = submittedSlug || String(context.profile.slug || "").trim().toLowerCase();
         if (submittedSlug === String(context.profile.slug || "").toLowerCase() && profileInput.displayName && String(profileInput.displayName).trim() !== String(context.profile.data?.displayName || "").trim()) requestedSlug = await uniqueProfileSlug(profileInput.displayName, context.profile._id);
@@ -913,7 +934,7 @@ export async function saveDigitalProfile(req, res, next) {
             if (["signin", "signup", "dashboard", "safety", "review", "profile", "digital", "payment", "admin", "products", "vehicle-profile", "car-sampark-tag"].includes(requestedCompanySlug)) return res.status(400).json({ success: false, message: "That business URL is reserved. Choose another slug." });
             if (await CompanyProfile.exists({ _id: { $ne: company._id }, $or: [{ slug: requestedCompanySlug }, { previousSlugs: requestedCompanySlug }] })) return res.status(409).json({ success: false, message: `That business URL is in use. Try ${await uniqueCompanySlug(companyInput.companyName || requestedCompanySlug, company._id)}.` });
             companyInput.slug = requestedCompanySlug;
-            for (const key of ["coverImages", "services", "products", "gallery", "videos", "articles", "testimonials", "openingHours", "socialLinks", "customLinks", "ctas", "embeds", "faqs", "documents"]) if (companyInput[key] !== undefined && !Array.isArray(companyInput[key])) return res.status(400).json({ success: false, message: `${key} must be a list.` });
+            for (const key of ["coverImages", "services", "products", "gallery", "videos", "articles", "testimonials", "openingHours", "socialLinks", "customLinks", "ctas", "embeds", "faqs", "documents", "serviceAreas"]) if (companyInput[key] !== undefined && !Array.isArray(companyInput[key])) return res.status(400).json({ success: false, message: `${key} must be a list.` });
             for (const key of ["contact", "location"]) if (companyInput[key] !== undefined && (!companyInput[key] || typeof companyInput[key] !== "object" || Array.isArray(companyInput[key]))) return res.status(400).json({ success: false, message: `${key} must be a JSON object.` });
             const companyPhoneError = normalizePhonePair(companyInput.contact, "phone", "phoneCountryCode");
             if (companyPhoneError) return res.status(400).json({ success: false, message: companyPhoneError });

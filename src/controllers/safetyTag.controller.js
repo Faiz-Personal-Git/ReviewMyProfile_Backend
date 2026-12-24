@@ -207,6 +207,13 @@ export async function saveSafetyTagSetup(req, res, next) {
             tag.profilePhoto = photo;
             if (previousPhoto !== photo && previousPhoto?.startsWith("/uploads/safety-tags/")) await unlink(path.join(uploadDirectory, path.basename(previousPhoto))).catch(() => {});
         }
+        if (profile.coverPhoto !== undefined) {
+            const cover = typeof profile.coverPhoto === "string" ? profile.coverPhoto.trim() : "";
+            if (cover.length > 2000 || (cover && !cover.startsWith("/uploads/safety-tags/") && !/^https?:\/\//i.test(cover))) return res.status(400).json({ success: false, message: "Use a valid cover photo link beginning with https:// or http://." });
+            const previousCover = tag.coverPhoto;
+            tag.coverPhoto = cover;
+            if (previousCover !== cover && previousCover?.startsWith("/uploads/safety-tags/")) await unlink(path.join(uploadDirectory, path.basename(previousCover))).catch(() => {});
+        }
         if (type === "vehicle" && !["call", "sms", "whatsapp", "email"].includes(tag.preferredContactMethod)) tag.preferredContactMethod = "call";
         if (profile.theme !== undefined) {
             if (!["essential", "responder", "midnight"].includes(profile.theme)) return res.status(400).json({ success: false, message: "Choose an available safety profile template." });
@@ -216,6 +223,15 @@ export async function saveSafetyTagSetup(req, res, next) {
             const themeColor = String(profile.themeColor).toLowerCase();
             if (!["#16834a", "#a3423b", "#425f93", "#827b70"].includes(themeColor)) return res.status(400).json({ success: false, message: "Choose an available safety profile color." });
             tag.themeColor = themeColor;
+        }
+        if (profile.builderConfig !== undefined) {
+            if (profile.builderConfig === null) {
+                tag.builderConfig = null;
+            } else if (typeof profile.builderConfig === "object" && !Array.isArray(profile.builderConfig) && Buffer.byteLength(JSON.stringify(profile.builderConfig)) <= 150000) {
+                tag.builderConfig = profile.builderConfig;
+            } else {
+                return res.status(400).json({ success: false, message: "Invalid template customization data." });
+            }
         }
 
         tag.status = profileIsReady(tag, type) ? "active" : "pending";
@@ -253,6 +269,31 @@ export async function uploadSafetyTagPhoto(req, res, next) {
     }
 }
 
+export async function uploadSafetyTagCoverPhoto(req, res, next) {
+    let savedFile = "";
+    try {
+        const type = getTagType(req, res);
+        if (!type) return;
+        if (!req.file) return res.status(400).json({ success: false, message: "Choose a JPG, PNG, or WebP image to upload." });
+        const { order, tag } = await getTagAndOrder(req.user.id, type);
+        if (!order) return res.status(403).json({ success: false, message: `An active ${tagTypes[type].name} subscription is required.` });
+        const image = await sharp(req.file.buffer, { limitInputPixels: 40_000_000 }).rotate().resize({ width: 1600, height: 1000, fit: "inside", withoutEnlargement: true }).webp({ quality: 82, effort: 4 }).toBuffer();
+        await mkdir(uploadDirectory, { recursive: true });
+        const filename = `${randomBytes(16).toString("hex")}.webp`;
+        savedFile = path.join(uploadDirectory, filename);
+        await writeFile(savedFile, image, { flag: "wx" });
+        const previousCover = tag.coverPhoto;
+        tag.coverPhoto = `/uploads/safety-tags/${filename}`;
+        await tag.save();
+        if (previousCover?.startsWith("/uploads/safety-tags/")) await unlink(path.join(uploadDirectory, path.basename(previousCover))).catch(() => {});
+        return res.status(200).json({ success: true, message: "Cover image uploaded.", data: { coverPhoto: tag.coverPhoto } });
+    } catch (error) {
+        if (savedFile) await unlink(savedFile).catch(() => {});
+        if (/unsupported image format|Input buffer contains|pixel limit/i.test(error.message || "")) { error.statusCode = 400; error.message = "This image could not be processed. Choose a valid JPG, PNG, or WebP image."; }
+        next(error);
+    }
+}
+
 export async function placeSafetyTagOrder(req, res, next) {
     try {
         const type = getTagType(req, res);
@@ -283,6 +324,6 @@ export async function getPublicSafetyTag(req, res, next) {
         if (!order || !order._id.equals(tag.orderId)) return res.status(410).json({ success: true, data: { state: "subscription_ended", type: tag.tagType } });
         const { deviceType, browser } = getScanInfo(req);
         await SafetyTagScan.create({ tagId: tag._id, userId: tag.userId, productSlug: tag.productSlug, scanType: req.query.source === "nfc" ? "nfc" : "qr", sessionId: String(req.query.sessionId || "").slice(0, 100), deviceType, browser });
-        return res.status(200).json({ success: true, data: { state: "active", type: tag.tagType, typeName: tagTypes[tag.tagType].name, source: req.query.source === "nfc" ? "nfc" : "qr", tagCode: tag.tagCode, profilePhoto: tag.profilePhoto, theme: tag.theme || "essential", themeColor: tag.themeColor || "#16834a", profile: Object.fromEntries([...profileFields[tag.tagType], "profilePhoto"].map((field) => [field, tag[field]])) } });
+        return res.status(200).json({ success: true, data: { state: "active", type: tag.tagType, typeName: tagTypes[tag.tagType].name, source: req.query.source === "nfc" ? "nfc" : "qr", tagCode: tag.tagCode, profilePhoto: tag.profilePhoto, coverPhoto: tag.coverPhoto || "", theme: tag.theme || "essential", themeColor: tag.themeColor || "#16834a", builderConfig: tag.builderConfig || null, profile: Object.fromEntries([...profileFields[tag.tagType], "profilePhoto", "coverPhoto"].map((field) => [field, tag[field]])) } });
     } catch (error) { next(error); }
 }

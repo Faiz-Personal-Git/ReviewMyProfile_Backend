@@ -64,6 +64,13 @@ const socialProfileSchema = new mongoose.Schema(
       maxlength: 2000,
     },
 
+    coverPhoto: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 2000,
+    },
+
     contactEmail: {
       type: String,
       trim: true,
@@ -137,6 +144,11 @@ const socialProfileSchema = new mongoose.Schema(
     links: {
       type: [socialLinkSchema],
       default: [],
+    },
+
+    builderConfig: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
     },
   },
   { timestamps: true }

@@ -206,6 +206,7 @@ export async function getSocialMediaDashboard(req, res, next) {
                     ? {
                         name: profile.displayName,
                         profilePhoto: profile.profilePhoto,
+                        coverPhoto: profile.coverPhoto || "",
                         slug: profile.slug,
                         email: profile.contactEmail,
                         bio: profile.bio,
@@ -214,10 +215,12 @@ export async function getSocialMediaDashboard(req, res, next) {
                         themeId: profile.themeId || "emerald",
                         theme: profile.theme || "Deep Emerald",
                         themeColor: profile.themeColor || "#3F7565",
+                        builderConfig: profile.builderConfig || null,
                     }
                     : {
                         name: "",
                         profilePhoto: "",
+                        coverPhoto: "",
                         slug: "",
                         email: "",
                         bio: "",
@@ -226,6 +229,7 @@ export async function getSocialMediaDashboard(req, res, next) {
                         themeId: "emerald",
                         theme: "Deep Emerald",
                         themeColor: "#3F7565",
+                        builderConfig: null,
                     },
 
                 card: cardData,
@@ -252,6 +256,7 @@ export async function saveSocialMediaSetup(req, res, next) {
             displayName = "",
             slug: submittedSlug = "",
             profilePhoto = "",
+            coverPhoto = "",
             contactEmail = "",
             bio = "",
             links = [],
@@ -259,6 +264,7 @@ export async function saveSocialMediaSetup(req, res, next) {
             themeId = "emerald",
             theme = "",
             themeColor = "",
+            builderConfig,
         } = req.body || {};
         const selectedTheme = SOCIAL_PROFILE_THEMES[themeId];
 
@@ -273,6 +279,7 @@ export async function saveSocialMediaSetup(req, res, next) {
         if (requestedSlug.length < 3 || requestedSlug.length > 50 || !SOCIAL_SLUG_PATTERN.test(requestedSlug)) return res.status(400).json({ success: false, message: "Slug must be 3–50 characters, start and end with a letter or number, and use only lowercase letters, numbers, dots, and hyphens." });
         if (SOCIAL_RESERVED_SLUGS.has(requestedSlug)) return res.status(400).json({ success: false, message: "That slug is reserved. Choose another one." });
         if (typeof profilePhoto !== "string" || profilePhoto.length > 2000 || (profilePhoto && !validUrl(profilePhoto) && !/^\/uploads\/social-profiles\/[a-f\d]{32}\.webp$/i.test(profilePhoto))) return res.status(400).json({ success: false, message: "Choose a valid public profile image." });
+        if (typeof coverPhoto !== "string" || coverPhoto.length > 2000 || (coverPhoto && !validUrl(coverPhoto) && !/^\/uploads\/social-profiles\/[a-f\d]{32}\.webp$/i.test(coverPhoto))) return res.status(400).json({ success: false, message: "Choose a valid cover image." });
         if (typeof contactEmail !== "string" || (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim()))) return res.status(400).json({ success: false, message: "Enter a valid contact email address." });
         if (typeof bio !== "string" || bio.trim().length > 500) return res.status(400).json({ success: false, message: "Bio must be 500 characters or fewer." });
         if (!Array.isArray(links) || links.length > 20) return res.status(400).json({ success: false, message: "Add up to 20 social links." });
@@ -297,6 +304,7 @@ export async function saveSocialMediaSetup(req, res, next) {
                             slug: requestedSlug,
                             displayName: displayName.trim(),
                             profilePhoto: profilePhoto.trim(),
+                            coverPhoto: coverPhoto.trim(),
                             contactEmail: contactEmail.trim().toLowerCase(),
                             bio: bio.trim(),
                             links: normalizedLinks,
@@ -305,6 +313,14 @@ export async function saveSocialMediaSetup(req, res, next) {
                             themeId,
                             theme: selectedTheme.theme,
                             themeColor: selectedTheme.themeColor,
+                            ...(builderConfig === null
+                                ? { builderConfig: null }
+                                : builderConfig &&
+                                  typeof builderConfig === "object" &&
+                                  !Array.isArray(builderConfig) &&
+                                  Buffer.byteLength(JSON.stringify(builderConfig)) <= 150000
+                                    ? { builderConfig }
+                                    : {}),
                         },
                         $unset: {
                             previousSlugs: 1
@@ -359,6 +375,34 @@ export async function uploadSocialProfilePhoto(req, res, next) {
         await profile.save();
         if (previousPhoto?.startsWith("/uploads/social-profiles/")) await unlink(path.join(profileImageDirectory, path.basename(previousPhoto))).catch(() => { });
         return res.status(200).json({ success: true, message: "Social profile image uploaded.", data: { profilePhoto: profile.profilePhoto } });
+    } catch (error) {
+        if (savedFile) await unlink(savedFile).catch(() => { });
+        if (/unsupported image format|Input buffer contains|pixel limit/i.test(error.message || "")) { error.statusCode = 400; error.message = "This image could not be processed. Choose a valid JPG, PNG, or WebP image."; }
+        next(error);
+    }
+}
+
+export async function uploadSocialCoverPhoto(req, res, next) {
+    let savedFile = "";
+    try {
+        if (!req.file) return res.status(400).json({ success: false, message: "Choose a JPG, PNG, or WebP image to upload." });
+        const order = await getOwnedProductOrder(req.user.id, PRODUCT_SLUG);
+        if (!order) return res.status(403).json({ success: false, message: "An active Social Media Card subscription is required." });
+        const profile = await SocialProfile.findOneAndUpdate(
+            { userId: req.user.id, orderId: order._id },
+            { $setOnInsert: { userId: req.user.id, orderId: order._id } },
+            { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+        );
+        const image = await sharp(req.file.buffer, { limitInputPixels: 40_000_000 }).rotate().resize({ width: 1600, height: 1000, fit: "inside", withoutEnlargement: true }).webp({ quality: 82, effort: 4 }).toBuffer();
+        await mkdir(profileImageDirectory, { recursive: true });
+        const filename = `${randomBytes(16).toString("hex")}.webp`;
+        savedFile = path.join(profileImageDirectory, filename);
+        await writeFile(savedFile, image, { flag: "wx" });
+        const previousCover = profile.coverPhoto;
+        profile.coverPhoto = `/uploads/social-profiles/${filename}`;
+        await profile.save();
+        if (previousCover?.startsWith("/uploads/social-profiles/")) await unlink(path.join(profileImageDirectory, path.basename(previousCover))).catch(() => { });
+        return res.status(200).json({ success: true, message: "Cover image uploaded.", data: { coverPhoto: profile.coverPhoto } });
     } catch (error) {
         if (savedFile) await unlink(savedFile).catch(() => { });
         if (/unsupported image format|Input buffer contains|pixel limit/i.test(error.message || "")) { error.statusCode = 400; error.message = "This image could not be processed. Choose a valid JPG, PNG, or WebP image."; }
@@ -480,6 +524,7 @@ export async function getPublicSocialProfile(req, res, next) {
                 state: "active", trackingId: scan._id, source, profile: {
                     name: profile.displayName,
                     profilePhoto: profile.profilePhoto,
+                    coverPhoto: profile.coverPhoto || "",
                     slug: profile.slug,
                     email: profile.contactEmail,
                     bio: profile.bio,
@@ -487,7 +532,8 @@ export async function getPublicSocialProfile(req, res, next) {
                     cardDesign: card.cardDesign,
                     themeId: profile.themeId,
                     theme: profile.theme,
-                    themeColor: profile.themeColor
+                    themeColor: profile.themeColor,
+                    builderConfig: profile.builderConfig || null
                 }
             }
         });
