@@ -3,15 +3,50 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import QRCode from "qrcode";
 import sharp from "sharp";
 import RefreshSession from "../models/refreshSession.model.js";
 import User from "../models/user.model.js";
-import { normalizePhoneNumber } from "../utils/contactDataEncryption.js";
+import { decryptContactString, encryptContactString, normalizePhoneNumber } from "../utils/contactDataEncryption.js";
+import { configuration } from "../config/configuration.js";
+import { sendEmail } from "../services/email.service.js";
+import { createTotpUri, encodeBase32, generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, verifyTotpCode } from "../utils/totp.js";
 
 const profileDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../uploads/profiles");
 
 function profileData(user) {
-    return { id: user._id, name: user.name, email: user.email, phone: user.phone || "", phoneCountryCode: user.phoneCountryCode || "+91", profilePhoto: user.profilePhoto || "", role: user.role, accountType: user.accountType, parentBusinessOwnerId: user.parentBusinessOwnerId, updatedAt: user.updatedAt };
+    return {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone || "",
+        phoneCountryCode: user.phoneCountryCode || "+91",
+        profilePhoto: user.profilePhoto || "",
+        role: user.role,
+        accountType: user.accountType,
+        parentBusinessOwnerId: user.parentBusinessOwnerId,
+        twoFactorEnabled: user.twoFactorEnabled === true,
+        twoFactorRecoveryCodesRemaining: Array.isArray(user.twoFactorRecoveryCodeHashes) ? user.twoFactorRecoveryCodeHashes.length : 0,
+        updatedAt: user.updatedAt,
+    };
+}
+
+async function sendTwoFactorSecurityAlert(user, subject, message) {
+    if (!process.env.RESEND_API_KEY?.trim() || !user?.email) return;
+    try {
+        await sendEmail({
+            to: user.email,
+            subject,
+            text: `Hello ${user.name || "there"},\n\n${message}\n\nIf you did not make this change, reset your password immediately and contact Blinq Support.`,
+            html: `<div style="font-family:Arial,sans-serif;color:#1e1d1a;line-height:1.5;">
+                <p>Hello <strong>${String(user.name || "there").replaceAll("<", "&lt;")}</strong>,</p>
+                <p>${String(message).replaceAll("<", "&lt;")}</p>
+                <p style="color:#6f6a5f;font-size:13px;">If you did not make this change, reset your password immediately and contact Blinq Support.</p>
+            </div>`,
+        });
+    } catch {
+        // Non-blocking security email alert
+    }
 }
 
 async function removeStoredPhoto(photoPath) {
@@ -23,9 +58,131 @@ async function removeStoredPhoto(photoPath) {
 
 export async function getMyProfile(req, res, next) {
     try {
-        const user = await User.findById(req.user.id).select("name email phone phoneCountryCode profilePhoto role accountType parentBusinessOwnerId updatedAt");
+        const user = await User.findById(req.user.id).select("name email phone phoneCountryCode profilePhoto role accountType parentBusinessOwnerId twoFactorEnabled +twoFactorRecoveryCodeHashes updatedAt");
         if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
         return res.status(200).json({ success: true, data: profileData(user) });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function startMyTwoFactorSetup(req, res, next) {
+    try {
+        const password = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+        if (!password || password.length > 128) return res.status(400).json({ success: false, message: "Enter your current password to set up two-factor authentication." });
+        const user = await User.findById(req.user.id).select("+password +twoFactorEnabled +twoFactorPendingSecret +twoFactorPendingExpiresAt");
+        if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
+        if (user.twoFactorEnabled) return res.status(409).json({ success: false, message: "Two-factor authentication is already enabled." });
+        if (!await bcrypt.compare(password, user.password)) return res.status(400).json({ success: false, message: "Your current password is incorrect." });
+
+        const secret = encodeBase32(generateTotpSecret());
+        const uri = createTotpUri(secret, user.email || user._id.toString());
+        const qrCodeDataUrl = await QRCode.toDataURL(uri, { errorCorrectionLevel: "M", margin: 1, width: 240 });
+        user.twoFactorPendingSecret = encryptContactString(secret);
+        user.twoFactorPendingExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+        await user.save();
+        return res.status(200).json({ success: true, message: "Scan the QR code, then enter the six-digit code from your authenticator app.", data: { qrCodeDataUrl, secret, expiresIn: "10m" } });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function enableMyTwoFactor(req, res, next) {
+    try {
+        const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+        if (!/^\d{6}$/.test(code)) return res.status(400).json({ success: false, message: "Enter the six-digit authenticator code." });
+        const user = await User.findById(req.user.id).select("+twoFactorEnabled +twoFactorPendingSecret +twoFactorPendingExpiresAt +twoFactorRecoveryCodeHashes");
+        if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
+        if (user.twoFactorEnabled) return res.status(409).json({ success: false, message: "Two-factor authentication is already enabled." });
+        if (!user.twoFactorPendingSecret || !user.twoFactorPendingExpiresAt || user.twoFactorPendingExpiresAt <= new Date()) {
+            return res.status(410).json({ success: false, message: "Your setup session expired. Start two-factor setup again." });
+        }
+        const pendingSecret = decryptContactString(user.twoFactorPendingSecret);
+        if (!verifyTotpCode(pendingSecret, code)) return res.status(400).json({ success: false, message: "That authenticator code did not match. Check the code and try again." });
+
+        const recoveryCodes = generateRecoveryCodes();
+        user.twoFactorSecret = user.twoFactorPendingSecret;
+        user.twoFactorEnabled = true;
+        user.twoFactorPendingSecret = "";
+        user.twoFactorPendingExpiresAt = null;
+        user.twoFactorRecoveryCodeHashes = recoveryCodes.map((recoveryCode) => hashRecoveryCode(recoveryCode, configuration.jwtSecret));
+        user.twoFactorLastUsedStep = null;
+        await user.save();
+        const currentRefreshToken = req.cookies?.blinq_refresh;
+        const revokeFilter = { userId: user._id, revokedAt: null };
+        if (typeof currentRefreshToken === "string" && currentRefreshToken.length >= 32) {
+            revokeFilter.tokenHash = { $ne: createHash("sha256").update(currentRefreshToken).digest("hex") };
+        }
+        await RefreshSession.updateMany(revokeFilter, { $set: { revokedAt: new Date() } });
+        void sendTwoFactorSecurityAlert(user, "Two-factor authentication enabled — Blinq", "Two-factor authentication (authenticator app) was just enabled on your Blinq account.");
+        return res.status(200).json({ success: true, message: "Two-factor authentication is now enabled.", data: { twoFactorEnabled: true, recoveryCodes, twoFactorRecoveryCodesRemaining: recoveryCodes.length } });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function regenerateMyRecoveryCodes(req, res, next) {
+    try {
+        const password = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+        const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+        if (!password || password.length > 128 || !/^\d{6}$/.test(code)) {
+            return res.status(400).json({ success: false, message: "Enter your current password and a 6-digit authenticator code." });
+        }
+        const user = await User.findById(req.user.id).select("+password +twoFactorEnabled +twoFactorSecret +twoFactorRecoveryCodeHashes");
+        if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
+        if (!user.twoFactorEnabled || !user.twoFactorSecret) {
+            return res.status(409).json({ success: false, message: "Enable two-factor authentication first." });
+        }
+        if (!await bcrypt.compare(password, user.password)) {
+            return res.status(400).json({ success: false, message: "Your current password is incorrect." });
+        }
+        if (!verifyTotpCode(decryptContactString(user.twoFactorSecret), code)) {
+            return res.status(400).json({ success: false, message: "That authenticator code did not match." });
+        }
+
+        const recoveryCodes = generateRecoveryCodes();
+        user.twoFactorRecoveryCodeHashes = recoveryCodes.map((recoveryCode) => hashRecoveryCode(recoveryCode, configuration.jwtSecret));
+        await user.save();
+        void sendTwoFactorSecurityAlert(user, "Recovery codes regenerated — Blinq", "New two-factor recovery codes were generated for your Blinq account. Previous codes are no longer valid.");
+        return res.status(200).json({
+            success: true,
+            message: "New recovery codes generated. Save them securely.",
+            data: { recoveryCodes, twoFactorRecoveryCodesRemaining: recoveryCodes.length },
+        });
+    } catch (error) {
+        next(error);
+    }
+}
+
+export async function disableMyTwoFactor(req, res, next) {
+    try {
+        const password = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+        const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+        if (!password || password.length > 128 || !code || code.length > 32) return res.status(400).json({ success: false, message: "Enter your current password and an authenticator or recovery code." });
+        const user = await User.findById(req.user.id).select("+password +twoFactorEnabled +twoFactorSecret +twoFactorRecoveryCodeHashes");
+        if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
+        if (!user.twoFactorEnabled || !user.twoFactorSecret) return res.status(409).json({ success: false, message: "Two-factor authentication is not enabled." });
+        if (!await bcrypt.compare(password, user.password)) return res.status(400).json({ success: false, message: "Your current password is incorrect." });
+
+        let verified = verifyTotpCode(decryptContactString(user.twoFactorSecret), code);
+        if (!verified) {
+            const recoveryHash = hashRecoveryCode(code, configuration.jwtSecret);
+            if (recoveryHash && user.twoFactorRecoveryCodeHashes.includes(recoveryHash)) {
+                const consumed = await User.updateOne({ _id: user._id, twoFactorRecoveryCodeHashes: recoveryHash }, { $pull: { twoFactorRecoveryCodeHashes: recoveryHash } });
+                verified = consumed.modifiedCount === 1;
+            }
+        }
+        if (!verified) return res.status(400).json({ success: false, message: "That authenticator or recovery code is invalid." });
+
+        user.twoFactorEnabled = false;
+        user.twoFactorSecret = "";
+        user.twoFactorPendingSecret = "";
+        user.twoFactorPendingExpiresAt = null;
+        user.twoFactorRecoveryCodeHashes = [];
+        user.twoFactorLastUsedStep = null;
+        await user.save();
+        void sendTwoFactorSecurityAlert(user, "Two-factor authentication disabled — Blinq", "Two-factor authentication was disabled on your Blinq account.");
+        return res.status(200).json({ success: true, message: "Two-factor authentication has been disabled.", data: { twoFactorEnabled: false, twoFactorRecoveryCodesRemaining: 0 } });
     } catch (error) {
         next(error);
     }

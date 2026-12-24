@@ -52,6 +52,12 @@ export const signInOtpVerifyLimiter = createLimiter({
     message: "Too many code attempts. Please wait and try again."
 });
 
+export const twoFactorVerifyLimiter = createLimiter({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    message: "Too many authenticator attempts. Please wait and try again.",
+});
+
 export const passwordResetRequestLimiter = createLimiter({
     windowMs: 60 * 60 * 1000,
     limit: 5,

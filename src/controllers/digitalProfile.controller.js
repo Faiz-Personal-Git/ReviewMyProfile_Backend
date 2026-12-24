@@ -1108,30 +1108,272 @@ export async function getDigitalProfileInsights(req, res, next) {
     try {
         const context = await loadOwnedContext(req, res);
         if (!context) return;
-        const period = ["week", "month", "year"].includes(req.query.period) ? req.query.period : "month";
+
+        // Support both ?days=7|14|30|90|365 and legacy ?period=week|month|year
+        const legacyPeriod = String(req.query.period || "");
+        let days = Number(req.query.days || 0);
+        if (![7, 14, 30, 90, 365].includes(days)) {
+            days = legacyPeriod === "week" ? 7 : legacyPeriod === "year" ? 365 : 30;
+        }
+        const period = days <= 7 ? "week" : days >= 365 ? "year" : "month";
+        const requestedGranularity = String(req.query.granularity || "").toLowerCase();
+        const granularity = ["hour", "day", "month"].includes(requestedGranularity)
+            ? requestedGranularity
+            : days >= 180
+              ? "month"
+              : "day";
+
         const end = new Date();
-        const start = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate()));
-        const count = period === "week" ? 7 : period === "month" ? 30 : 12;
-        const monthly = period === "year";
-        if (monthly) { start.setUTCDate(1); start.setUTCMonth(start.getUTCMonth() - 11); } else start.setUTCDate(start.getUTCDate() - count + 1);
+        const start = new Date(end);
+        if (granularity === "hour") {
+            start.setMinutes(0, 0, 0);
+            start.setTime(start.getTime() - 23 * 60 * 60 * 1000);
+        } else if (granularity === "month") {
+            start.setUTCHours(0, 0, 0, 0);
+            start.setUTCDate(1);
+            start.setUTCMonth(start.getUTCMonth() - 11);
+        } else {
+            start.setUTCHours(0, 0, 0, 0);
+            start.setUTCDate(start.getUTCDate() - (days - 1));
+        }
+
+        const spanMs = Math.max(1, end.getTime() - start.getTime());
+        const prevStart = new Date(start.getTime() - spanMs);
+        const prevEnd = new Date(start.getTime() - 1);
+
         const match = { profileId: context.profile._id, viewedAt: { $gte: start, $lte: end } };
+        const prevMatch = { profileId: context.profile._id, viewedAt: { $gte: prevStart, $lte: prevEnd } };
         const eventMatch = { profileId: context.profile._id, occurredAt: { $gte: start, $lte: end } };
-        const [views, events, countries] = await Promise.all([
-            DigitalProfileScan.aggregate([{ $match: match }, { $group: { _id: { key: { $dateToString: { format: monthly ? "%Y-%m" : "%Y-%m-%d", date: "$viewedAt", timezone: "UTC" } }, source: "$source" }, count: { $sum: 1 }, visitors: { $addToSet: "$sessionId" } } }]),
-            DigitalProfileEvent.aggregate([{ $match: eventMatch }, { $group: { _id: "$eventType", count: { $sum: 1 } } }]),
-            DigitalProfileScan.aggregate([{ $match: match }, { $group: { _id: "$country", count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 10 }])
+        const prevEventMatch = { profileId: context.profile._id, occurredAt: { $gte: prevStart, $lte: prevEnd } };
+
+        const dateFmt =
+            granularity === "hour"
+                ? "%Y-%m-%dT%H"
+                : granularity === "month"
+                  ? "%Y-%m"
+                  : "%Y-%m-%d";
+
+        const [
+            viewsAgg,
+            prevViewsCount,
+            prevUniqueList,
+            eventsAgg,
+            prevEventsAgg,
+            channelsAgg,
+            devicesAgg,
+            countriesAgg,
+            citiesAgg,
+            topLinksAgg,
+            peakHoursAgg,
+            campaignsAgg,
+        ] = await Promise.all([
+            DigitalProfileScan.aggregate([
+                { $match: match },
+                {
+                    $group: {
+                        _id: {
+                            key: { $dateToString: { format: dateFmt, date: "$viewedAt", timezone: "UTC" } },
+                            source: "$source",
+                        },
+                        count: { $sum: 1 },
+                        visitors: { $addToSet: "$sessionId" },
+                    },
+                },
+            ]),
+            DigitalProfileScan.countDocuments(prevMatch),
+            DigitalProfileScan.distinct("sessionId", { ...prevMatch, sessionId: { $ne: "" } }),
+            DigitalProfileEvent.aggregate([
+                { $match: eventMatch },
+                { $group: { _id: "$eventType", count: { $sum: 1 } } },
+            ]),
+            DigitalProfileEvent.aggregate([
+                { $match: prevEventMatch },
+                { $group: { _id: "$eventType", count: { $sum: 1 } } },
+            ]),
+            DigitalProfileScan.aggregate([
+                { $match: match },
+                { $group: { _id: "$source", count: { $sum: 1 } } },
+            ]),
+            DigitalProfileScan.aggregate([
+                { $match: match },
+                { $group: { _id: "$deviceType", count: { $sum: 1 } } },
+            ]),
+            DigitalProfileScan.aggregate([
+                { $match: match },
+                { $group: { _id: "$country", count: { $sum: 1 } } },
+                { $sort: { count: -1 } },
+                { $limit: 10 },
+            ]),
+            DigitalProfileScan.aggregate([
+                { $match: match },
+                { $group: { _id: "$city", count: { $sum: 1 } } },
+                { $sort: { count: -1 } },
+                { $limit: 10 },
+            ]),
+            DigitalProfileEvent.aggregate([
+                {
+                    $match: {
+                        ...eventMatch,
+                        eventType: { $in: ["link_click", "cta_click", "save", "vcard_download"] },
+                    },
+                },
+                {
+                    $group: {
+                        _id: { eventType: "$eventType", eventKey: "$eventKey" },
+                        count: { $sum: 1 },
+                    },
+                },
+                { $sort: { count: -1 } },
+                { $limit: 12 },
+            ]),
+            DigitalProfileScan.aggregate([
+                { $match: match },
+                {
+                    $group: {
+                        _id: {
+                            dow: { $dayOfWeek: "$viewedAt" }, // 1=Sun..7=Sat
+                            hour: { $hour: "$viewedAt" }, // 0..23
+                        },
+                        count: { $sum: 1 },
+                    },
+                },
+            ]),
+            DigitalProfileScan.aggregate([
+                { $match: match },
+                {
+                    $group: {
+                        _id: {
+                            source: { $cond: [{ $ne: ["$utmSource", ""] }, "$utmSource", { $cond: [{ $ne: ["$referrer", ""] }, "$referrer", "Direct"] }] },
+                            medium: { $ifNull: ["$utmMedium", ""] },
+                            campaign: { $ifNull: ["$utmCampaign", ""] },
+                        },
+                        views: { $sum: 1 },
+                        visitors: { $addToSet: "$sessionId" },
+                    },
+                },
+                { $sort: { views: -1 } },
+                { $limit: 12 },
+            ]),
         ]);
-        const chart = Array.from({ length: count }, (_, i) => {
-            const date = new Date(start);
-            if (monthly) date.setUTCMonth(start.getUTCMonth() + i); else date.setUTCDate(start.getUTCDate() + i);
-            const key = monthly ? `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}` : `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
-            const label = new Intl.DateTimeFormat("en-IN", monthly ? { month: "short", year: "2-digit", timeZone: "UTC" } : { day: "numeric", month: "short", timeZone: "UTC" }).format(date);
-            const entries = views.filter((row) => row._id.key === key);
-            return { key, label, views: entries.reduce((sum, row) => sum + row.count, 0), qr: entries.filter((row) => row._id.source === "qr").reduce((sum, row) => sum + row.count, 0), nfc: entries.filter((row) => row._id.source === "nfc").reduce((sum, row) => sum + row.count, 0) };
+
+        const bucketCount = granularity === "hour" ? 24 : granularity === "month" ? 12 : days;
+        const chart = Array.from({ length: bucketCount }, (_, i) => {
+            const d = new Date(start);
+            let key = "";
+            let label = "";
+            if (granularity === "hour") {
+                d.setTime(start.getTime() + i * 60 * 60 * 1000);
+                key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}T${String(d.getUTCHours()).padStart(2, "0")}`;
+                label = `${String(d.getUTCHours()).padStart(2, "0")}:00`;
+            } else if (granularity === "month") {
+                d.setUTCMonth(start.getUTCMonth() + i);
+                key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+                label = new Intl.DateTimeFormat("en-IN", { month: "short", year: "2-digit", timeZone: "UTC" }).format(d);
+            } else {
+                d.setUTCDate(start.getUTCDate() + i);
+                key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+                label = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" }).format(d);
+            }
+            const entries = viewsAgg.filter((row) => row._id.key === key);
+            const uniqueSet = new Set(entries.flatMap((row) => (row.visitors || []).filter(Boolean)));
+            return {
+                key,
+                label,
+                views: entries.reduce((sum, row) => sum + row.count, 0),
+                unique: uniqueSet.size,
+                qr: entries.filter((row) => row._id.source === "qr").reduce((sum, row) => sum + row.count, 0),
+                nfc: entries.filter((row) => row._id.source === "nfc").reduce((sum, row) => sum + row.count, 0),
+                link: entries.filter((row) => row._id.source === "link").reduce((sum, row) => sum + row.count, 0),
+            };
         });
-        const eventCounts = Object.fromEntries(events.map((event) => [event._id, event.count]));
-        const uniqueVisitors = new Set(views.flatMap((row) => row.visitors.filter(Boolean))).size;
-        return res.status(200).json({ success: true, data: { period, totals: { views: views.reduce((sum, row) => sum + row.count, 0), uniqueVisitors, saves: eventCounts.save || 0, vcardDownloads: eventCounts.vcard_download || 0, linkClicks: eventCounts.link_click || 0, ctaClicks: eventCounts.cta_click || 0, leads: eventCounts.lead || 0 }, countries: countries.map((item) => ({ name: item._id || "Unknown", count: item.count })), chart } });
+
+        const eventCounts = Object.fromEntries(eventsAgg.map((e) => [e._id, e.count]));
+        const prevEventCounts = Object.fromEntries(prevEventsAgg.map((e) => [e._id, e.count]));
+
+        const totalViews = viewsAgg.reduce((sum, row) => sum + row.count, 0);
+        const uniqueVisitors = new Set(viewsAgg.flatMap((row) => (row.visitors || []).filter(Boolean))).size;
+        const totalSaves = (eventCounts.save || 0) + (eventCounts.vcard_download || 0);
+        const totalLeads = eventCounts.lead || 0;
+
+        const prevSaves = (prevEventCounts.save || 0) + (prevEventCounts.vcard_download || 0);
+        const prevLeads = prevEventCounts.lead || 0;
+        const prevUnique = prevUniqueList.length;
+
+        const pctDelta = (curr, prev) => {
+            if (!prev && !curr) return 0;
+            if (!prev) return null; // "New"
+            return Math.round(((curr - prev) / prev) * 100);
+        };
+
+        const channels = { nfc: 0, qr: 0, link: 0 };
+        for (const row of channelsAgg) {
+            if (row._id === "nfc") channels.nfc = row.count;
+            else if (row._id === "qr") channels.qr = row.count;
+            else channels.link += row.count;
+        }
+
+        const devices = { mobile: 0, tablet: 0, desktop: 0, unknown: 0 };
+        for (const row of devicesAgg) {
+            if (row._id === "mobile") devices.mobile = row.count;
+            else if (row._id === "tablet") devices.tablet = row.count;
+            else if (row._id === "desktop") devices.desktop = row.count;
+            else devices.unknown += row.count;
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                period,
+                days,
+                granularity,
+                totals: {
+                    views: totalViews,
+                    uniqueVisitors,
+                    saves: eventCounts.save || 0,
+                    vcardDownloads: eventCounts.vcard_download || 0,
+                    totalSaves,
+                    linkClicks: eventCounts.link_click || 0,
+                    ctaClicks: eventCounts.cta_click || 0,
+                    leads: totalLeads,
+                    conversionRate: totalViews > 0 ? Math.round((totalLeads / totalViews) * 1000) / 10 : 0,
+                },
+                previous: {
+                    views: prevViewsCount,
+                    uniqueVisitors: prevUnique,
+                    totalSaves: prevSaves,
+                    leads: prevLeads,
+                },
+                deltas: {
+                    viewsPct: pctDelta(totalViews, prevViewsCount),
+                    uniquePct: pctDelta(uniqueVisitors, prevUnique),
+                    savesPct: pctDelta(totalSaves, prevSaves),
+                    leadsPct: pctDelta(totalLeads, prevLeads),
+                },
+                channels,
+                devices,
+                countries: countriesAgg.map((item) => ({ name: item._id || "Unknown", count: item.count })),
+                cities: citiesAgg.map((item) => ({ name: item._id || "Unknown", count: item.count })),
+                topLinks: topLinksAgg.map((item) => ({
+                    key: `${item._id.eventType}:${item._id.eventKey || "action"}`,
+                    eventType: item._id.eventType,
+                    label: item._id.eventKey || String(item._id.eventType || "Action").replaceAll("_", " "),
+                    count: item.count,
+                })),
+                peakHours: peakHoursAgg.map((item) => ({
+                    dow: Number(item._id.dow || 1) - 1, // convert to 0=Sun..6=Sat
+                    hour: Number(item._id.hour || 0),
+                    count: item.count,
+                })),
+                campaigns: campaignsAgg.map((item) => ({
+                    source: item._id.source || "Direct",
+                    medium: item._id.medium || "—",
+                    campaign: item._id.campaign || "—",
+                    views: item.views,
+                    uniqueVisitors: (item.visitors || []).filter(Boolean).length,
+                })),
+                chart,
+            },
+        });
     } catch (error) { next(error); }
 }
 
@@ -1640,7 +1882,33 @@ export async function getPublicDigitalProfile(req, res, next) {
         if (!profile || !user) return res.status(404).json({ success: false, message: "This profile is unavailable." });
         const source = req.query.source === "nfc" ? "nfc" : req.query.source === "qr" ? "qr" : "link";
         const sessionId = String(req.query.sessionId || "").slice(0, 100);
-        await DigitalProfileScan.create({ profileId: profile._id, userId: profile.userId, source, sessionId, country: getCountry(req), city: getCity(req), deviceType: getDevice(req) });
+        const utmSource = String(req.query.utm_source || "").trim().slice(0, 80);
+        const utmMedium = String(req.query.utm_medium || "").trim().slice(0, 80);
+        const utmCampaign = String(req.query.utm_campaign || "").trim().slice(0, 120);
+        const tagLabel = String(req.query.tag || "").trim().slice(0, 80);
+        const rawReferrer = String(req.query.referrer || req.get("referer") || "").trim();
+        let referrerHost = "";
+        if (rawReferrer) {
+            try {
+                referrerHost = new URL(rawReferrer).hostname.replace(/^www\./i, "").slice(0, 120);
+            } catch {
+                referrerHost = rawReferrer.slice(0, 120);
+            }
+        }
+        await DigitalProfileScan.create({
+            profileId: profile._id,
+            userId: profile.userId,
+            source,
+            sessionId,
+            country: getCountry(req),
+            city: getCity(req),
+            deviceType: getDevice(req),
+            utmSource,
+            utmMedium,
+            utmCampaign,
+            referrer: referrerHost,
+            tagLabel,
+        });
         let profileData = profile.productSlug === "business-profile" ? { ...(profile.data || {}), ...(user.businessProfile || {}), slug: profile.slug } : profile.data;
         let effectiveTheme = profile.theme;
         if (profile.profileKind === "employee" && company?.themeLocked && company?.lockedDesign) {

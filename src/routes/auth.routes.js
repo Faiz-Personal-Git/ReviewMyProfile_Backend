@@ -6,6 +6,7 @@ import {
     passwordResetActionLimiter,
     signInOtpRequestLimiter,
     signInOtpVerifyLimiter,
+    twoFactorVerifyLimiter,
     refreshLimiter,
     signOutLimiter
 } from "../middlewares/rateLimit.middleware.js";
@@ -14,6 +15,7 @@ import {
     signIn,
     requestSignInOtp,
     verifySignInOtp,
+    verifySignInTotp,
     refreshSignInSession,
     signOut,
     requestPasswordReset,
@@ -26,6 +28,7 @@ const router = Router();
 router.post("/signin", signInLimiter, signIn);
 router.post("/signin/otp/request", signInOtpRequestLimiter, requestSignInOtp);
 router.post("/signin/otp/verify", signInOtpVerifyLimiter, verifySignInOtp);
+router.post("/signin/totp/verify", twoFactorVerifyLimiter, verifySignInTotp);
 router.post("/refresh", refreshLimiter, refreshSignInSession);
 router.post("/forgot-password", passwordResetRequestLimiter, requestPasswordReset);
 router.post("/reset-password/validate", passwordResetActionLimiter, validatePasswordResetToken);

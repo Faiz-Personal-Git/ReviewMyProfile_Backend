@@ -12,13 +12,12 @@ export async function getAdminDashboard(req, res, next) {
         const daysCount = [7, 14, 30].includes(requestedDays) ? requestedDays : 14;
         const since = new Date(Date.now() - (daysCount - 1) * 24 * 60 * 60 * 1000);
         const [
-            userCount,
+            allUsersForRoleFilter,
             businessCount,
             salesCount,
             activeSubscriptionCount,
             subscriptionCount,
             cardPurchases,
-            recentSignups,
             recentScans,
             recentEvents,
             mostViewed,
@@ -27,7 +26,7 @@ export async function getAdminDashboard(req, res, next) {
             viewsByDay,
             paidTotals
         ] = await Promise.all([
-            User.countDocuments({ role: "user" }),
+            User.find({}).select("name profilePhoto businessProfile accountType createdAt role").sort({ createdAt: -1 }),
             DigitalProfile.countDocuments({ productSlug: "business-profile", profileKind: "business", status: "active" }),
             Order.countDocuments({ paymentStatus: "paid", orderStatus: { $ne: "cancelled" }, renewalOfOrderId: null }),
             Subscription.countDocuments({ status: "active" }),
@@ -43,7 +42,6 @@ export async function getAdminDashboard(req, res, next) {
                 { $group: { _id: null, buyers: { $addToSet: "$_id.userId" }, orders: { $sum: 1 }, cards: { $sum: "$quantity" } } },
                 { $project: { _id: 0, buyers: { $size: "$buyers" }, orders: 1, cards: 1 } }
             ]),
-            User.find({ role: "user" }).select("name profilePhoto businessProfile accountType createdAt").sort({ createdAt: -1 }).limit(8).lean(),
             DigitalProfileScan.find().select("profileId userId source city viewedAt").sort({ viewedAt: -1 }).limit(8).populate("profileId", "slug productSlug data").populate("userId", "name profilePhoto businessProfile").lean(),
             DigitalProfileEvent.find().select("profileId userId eventType eventKey city occurredAt").sort({ occurredAt: -1 }).limit(8).populate("profileId", "slug productSlug data").populate("userId", "name profilePhoto businessProfile").lean(),
             DigitalProfileScan.aggregate([
@@ -77,6 +75,10 @@ export async function getAdminDashboard(req, res, next) {
                 { $group: { _id: null, revenue: { $sum: "$totalAmount" } } }
             ])
         ]);
+
+        const regularUsers = allUsersForRoleFilter.filter((u) => u.role === "user");
+        const userCount = regularUsers.length;
+        const recentSignups = regularUsers.slice(0, 8).map((u) => u.toObject({ getters: true }));
 
         const profileImages = recentSignups.length
             ? await DigitalProfile.find({ userId: { $in: recentSignups.map((user) => user._id) } })

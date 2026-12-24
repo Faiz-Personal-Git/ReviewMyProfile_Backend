@@ -170,6 +170,7 @@ export async function buildAdminUsersData() {
             parentBusinessOwnerId: u.parentBusinessOwnerId ? String(u.parentBusinessOwnerId) : null,
             isActive: u.isActive !== false,
             hasPassword: Boolean(u.password),
+            twoFactorEnabled: u.twoFactorEnabled === true,
             createdAt: u.createdAt,
             manualSegment,
             segment,
@@ -378,6 +379,34 @@ export async function resetAdminUserPassword(req, res, next) {
         return res.json({
             success: true,
             message: "Password updated securely.",
+        });
+    } catch (error) {
+        return next(error);
+    }
+}
+
+export async function resetAdminUserTwoFactor(req, res, next) {
+    try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(400).json({ success: false, message: "Invalid user ID." });
+        }
+        const user = await User.findById(req.params.id).select(
+            "+twoFactorEnabled +twoFactorSecret +twoFactorPendingSecret +twoFactorPendingExpiresAt +twoFactorRecoveryCodeHashes +twoFactorLastUsedStep"
+        );
+        if (!user) {
+            return res.status(404).json({ success: false, message: "User not found." });
+        }
+        user.twoFactorEnabled = false;
+        user.twoFactorSecret = "";
+        user.twoFactorPendingSecret = "";
+        user.twoFactorPendingExpiresAt = null;
+        user.twoFactorRecoveryCodeHashes = [];
+        user.twoFactorLastUsedStep = null;
+        await user.save();
+        return res.json({
+            success: true,
+            message: "Two-factor authentication has been reset for this user.",
+            data: { _id: String(user._id), twoFactorEnabled: false },
         });
     } catch (error) {
         return next(error);

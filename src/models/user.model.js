@@ -7,6 +7,12 @@ import {
     phoneLookupHash,
     protectContactData
 } from "../utils/contactDataEncryption.js";
+import {
+    ALLOWED_ROLES,
+    decryptRoleForUser,
+    encryptRoleForUser,
+    isEncryptedRole
+} from "../utils/roleEncryption.js";
 
 function normalizeEmail(email) {
     return String(email || "").trim().toLowerCase();
@@ -135,10 +141,28 @@ const userSchema = new mongoose.Schema(
         signInOtpAttempts: { type: Number, default: 0, select: false },
         signInOtpLastSentAt: { type: Date, select: false },
 
+        twoFactorEnabled: { type: Boolean, default: false },
+        twoFactorSecret: { type: String, select: false, default: "" },
+        twoFactorPendingSecret: { type: String, select: false, default: "" },
+        twoFactorPendingExpiresAt: { type: Date, select: false, default: null },
+        twoFactorRecoveryCodeHashes: { type: [String], select: false, default: [] },
+        twoFactorLastUsedStep: { type: Number, select: false, default: null },
+
         role: {
             type: String,
-            enum: ["user", "admin", "superadmin"],
-            default: "user"
+            default: "user",
+            get(value) {
+                return decryptRoleForUser(value, this._id);
+            },
+            validate: {
+                validator(value) {
+                    if (isEncryptedRole(value)) {
+                        return ALLOWED_ROLES.has(decryptRoleForUser(value, this._id, { fallbackOnError: false }));
+                    }
+                    return ALLOWED_ROLES.has(value);
+                },
+                message: "Invalid user role.",
+            },
         },
 
         accountType: {
@@ -176,6 +200,11 @@ userSchema.index({ phoneLookup: 1 }, { unique: true, sparse: true });
 protectContactData(userSchema);
 
 userSchema.pre("save", function setEmailLookup() {
+    if (this._id && (this.isNew || this.isModified("role") || !isEncryptedRole(this.get("role", null, { getters: false })))) {
+        const rawRole = this.get("role", null, { getters: false });
+        const plainRole = decryptRoleForUser(rawRole, this._id);
+        this.set("role", encryptRoleForUser(plainRole, this._id), { getters: false });
+    }
     if (this.isNew || this.isModified("email")) {
         this.emailLookup = emailLookupHash(this.email);
     }

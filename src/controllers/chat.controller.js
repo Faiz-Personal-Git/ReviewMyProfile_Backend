@@ -432,13 +432,13 @@ export async function listConversations(req, res, next) {
                 .sort({ lastMessageAt: -1, updatedAt: -1 })
                 .limit(200);
 
-            const allUsers = await User.find({
+            const allUsersRaw = await User.find({
                 _id: { $ne: user._id },
-                role: { $ne: "superadmin" },
             })
                 .select("_id name email phone phoneCountryCode profilePhoto role accountType parentBusinessOwnerId isActive")
                 .sort({ name: 1 })
                 .limit(1000);
+            const allUsers = allUsersRaw.filter((u) => u.role !== "superadmin");
 
             const allOwnerIds = allUsers
                 .map((u) => (u.accountType === "business_owner" ? String(u._id) : u.parentBusinessOwnerId ? String(u.parentBusinessOwnerId) : ""))

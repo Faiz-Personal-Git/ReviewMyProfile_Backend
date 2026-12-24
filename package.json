@@ -9,6 +9,7 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "encrypt:contact-data": "node src/scripts/encryptContactData.js",
+    "encrypt:roles": "node src/scripts/encryptUserRoles.js",
     "seed:google-review": "node src/scripts/seedGoogleReviewPlan.js",
     "serve": "nodemon --env-file=.env main.js",
     "serve:prod": "node main.js"

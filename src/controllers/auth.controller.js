@@ -7,7 +7,10 @@ import { sendEmail } from "../services/email.service.js";
 import { passwordResetTemplate } from "../templates/email/passwordReset.template.js";
 import { signInOtpTemplate } from "../templates/email/signInOtp.template.js";
 import RefreshSession from "../models/refreshSession.model.js";
+import MfaChallenge from "../models/mfaChallenge.model.js";
 import { configuration } from "../config/configuration.js";
+import { decryptContactString } from "../utils/contactDataEncryption.js";
+import { hashRecoveryCode, verifyTotpCodeWithStep } from "../utils/totp.js";
 
 const otpLifetimeMs = 10 * 60 * 1000;
 const otpResendDelayMs = 60 * 1000;
@@ -15,6 +18,8 @@ const otpMaxAttempts = 5;
 const refreshCookieName = "blinq_refresh";
 const rememberMeLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const browserSessionLifetimeMs = 24 * 60 * 60 * 1000;
+const mfaChallengeLifetimeMs = 5 * 60 * 1000;
+const mfaChallengeMaxAttempts = 5;
 
 function refreshCookieOptions(expiresAt, rememberMe) {
     const options = {
@@ -100,6 +105,99 @@ async function createSignInSession(user, res, rememberMe = false) {
         expiresIn: process.env.JWT_EXPIRES_IN || "15m"
     };
 }
+
+async function issueMfaChallenge(user, rememberMe = false) {
+    const token = randomBytes(32).toString("base64url");
+    await MfaChallenge.create({
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        userId: user._id,
+        rememberMe,
+        expiresAt: new Date(Date.now() + mfaChallengeLifetimeMs),
+    });
+    return {
+        mfaRequired: true,
+        challengeToken: token,
+        expiresIn: "5m",
+    };
+}
+
+function shouldRequireTotp(user) {
+    return user?.twoFactorEnabled === true;
+}
+
+export const verifySignInTotp = async (req, res, next) => {
+    try {
+        const token = typeof req.body?.challengeToken === "string" ? req.body.challengeToken : "";
+        const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+        if (token.length < 32 || token.length > 100 || code.length > 32) {
+            return res.status(400).json({ success: false, message: "Enter your authenticator or recovery code." });
+        }
+
+        const tokenHash = createHash("sha256").update(token).digest("hex");
+        const challenge = await MfaChallenge.findOne({
+            tokenHash,
+            consumedAt: null,
+            expiresAt: { $gt: new Date() },
+            attempts: { $lt: mfaChallengeMaxAttempts },
+        });
+        const invalidMessage = "That verification code is invalid or expired. Sign in again and try once more.";
+        if (!challenge) return res.status(401).json({ success: false, message: invalidMessage });
+
+        const user = await User.findById(challenge.userId).select("+twoFactorSecret +twoFactorRecoveryCodeHashes +twoFactorLastUsedStep");
+        if (!user || !user.isActive || !shouldRequireTotp(user) || !user.twoFactorSecret) {
+            return res.status(401).json({ success: false, message: invalidMessage });
+        }
+
+        const secret = decryptContactString(user.twoFactorSecret);
+        const totpResult = verifyTotpCodeWithStep(secret, code);
+        let valid = totpResult.valid;
+        let usedStep = null;
+        if (valid && user.twoFactorLastUsedStep !== null && user.twoFactorLastUsedStep >= totpResult.step) {
+            valid = false;
+        } else if (valid) {
+            usedStep = totpResult.step;
+        }
+        let recoveryHash = "";
+        if (!valid) {
+            recoveryHash = hashRecoveryCode(code, configuration.jwtSecret);
+            valid = Boolean(recoveryHash && user.twoFactorRecoveryCodeHashes.includes(recoveryHash));
+            if (valid) {
+                const consumedRecoveryCode = await User.updateOne(
+                    { _id: user._id, twoFactorRecoveryCodeHashes: recoveryHash },
+                    { $pull: { twoFactorRecoveryCodeHashes: recoveryHash } }
+                );
+                valid = consumedRecoveryCode.modifiedCount === 1;
+            }
+        }
+
+        if (!valid) {
+            await MfaChallenge.updateOne(
+                { _id: challenge._id, consumedAt: null, attempts: { $lt: mfaChallengeMaxAttempts } },
+                { $inc: { attempts: 1 } }
+            );
+            return res.status(401).json({ success: false, message: invalidMessage });
+        }
+
+        const consumed = await MfaChallenge.findOneAndUpdate(
+            { _id: challenge._id, consumedAt: null, expiresAt: { $gt: new Date() }, attempts: { $lt: mfaChallengeMaxAttempts } },
+            { $set: { consumedAt: new Date() } },
+            { new: false }
+        );
+        if (!consumed) return res.status(401).json({ success: false, message: invalidMessage });
+
+        if (usedStep !== null) {
+            await User.updateOne({ _id: user._id }, { $set: { twoFactorLastUsedStep: usedStep } });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Sign in successful",
+            data: await createSignInSession(user, res, challenge.rememberMe),
+        });
+    } catch (error) {
+        next(error);
+    }
+};
 
 function passwordResetUrl(token) {
     const configuredUrl = process.env.PASSWORD_RESET_URL?.trim();
@@ -274,6 +372,9 @@ export const signIn = async (req, res, next) => {
         }
 
         const rememberMe = req.body?.rememberMe === true;
+        if (shouldRequireTotp(user)) {
+            return res.status(200).json({ success: true, message: "Authenticator verification required.", data: await issueMfaChallenge(user, rememberMe) });
+        }
         return res.status(200).json({
             success: true,
             message: "Sign in successful",
@@ -351,6 +452,9 @@ export const verifySignInOtp = async (req, res, next) => {
         );
         if (consumed.modifiedCount !== 1) return res.status(401).json({ success: false, message: invalidMessage });
         const rememberMe = req.body?.rememberMe === true;
+        if (shouldRequireTotp(user)) {
+            return res.status(200).json({ success: true, message: "Authenticator verification required.", data: await issueMfaChallenge(user, rememberMe) });
+        }
         return res.status(200).json({ success: true, message: "Sign in successful", data: await createSignInSession(user, res, rememberMe) });
     } catch (error) {
         next(error);

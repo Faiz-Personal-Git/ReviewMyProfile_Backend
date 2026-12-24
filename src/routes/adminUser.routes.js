@@ -6,6 +6,7 @@ import {
     listAdminUsers,
     listCustomerSegments,
     resetAdminUserPassword,
+    resetAdminUserTwoFactor,
     updateAdminUser,
     updateCustomerSegment,
 } from "../controllers/adminUser.controller.js";
@@ -26,5 +27,6 @@ router.delete("/segments/:segmentId", deleteCustomerSegment);
 router.get("/", listAdminUsers);
 router.patch("/:id", updateAdminUser);
 router.post("/:id/password", resetAdminUserPassword);
+router.post("/:id/two-factor/reset", resetAdminUserTwoFactor);
 
 export default router;
