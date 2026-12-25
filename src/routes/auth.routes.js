@@ -13,6 +13,7 @@ import {
 
 import {
     signIn,
+    signInWithGoogle,
     requestSignInOtp,
     verifySignInOtp,
     verifySignInTotp,
@@ -26,6 +27,7 @@ import {
 const router = Router();
 
 router.post("/signin", signInLimiter, signIn);
+router.post("/google", signInLimiter, signInWithGoogle);
 router.post("/signin/otp/request", signInOtpRequestLimiter, requestSignInOtp);
 router.post("/signin/otp/verify", signInOtpVerifyLimiter, verifySignInOtp);
 router.post("/signin/totp/verify", twoFactorVerifyLimiter, verifySignInTotp);

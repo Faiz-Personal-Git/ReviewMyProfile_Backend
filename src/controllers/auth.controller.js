@@ -507,6 +507,124 @@ export const refreshSignInSession = async (req, res, next) => {
     }
 };
 
+// Shared Google ID token verifier (reused by auth sign-in & settings account link)
+export async function verifyGoogleIdToken(credential) {
+    const expectedClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+    if (!expectedClientId) {
+        return { status: 503, error: "Google Sign-In is not configured yet. Set GOOGLE_CLIENT_ID in backend .env." };
+    }
+    const token = typeof credential === "string" ? credential.trim() : "";
+    if (!token || token.length < 40) {
+        return { status: 400, error: "Missing Google sign-in token." };
+    }
+    const verifyRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`
+    );
+    if (!verifyRes.ok) {
+        return { status: 401, error: "Could not verify Google account. Please try again." };
+    }
+    const payload = await verifyRes.json();
+    const issuer = String(payload.iss || "");
+    const emailVerified = payload.email_verified === true || payload.email_verified === "true";
+    const expMs = Number(payload.exp || 0) * 1000;
+    const email = String(payload.email || "").trim().toLowerCase();
+    const sub = String(payload.sub || "").trim();
+
+    if (
+        !sub ||
+        payload.aud !== expectedClientId ||
+        (issuer !== "accounts.google.com" && issuer !== "https://accounts.google.com") ||
+        !emailVerified ||
+        !email ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+        !Number.isFinite(expMs) ||
+        expMs <= Date.now()
+    ) {
+        return { status: 401, error: "Invalid or expired Google sign-in token." };
+    }
+
+    return {
+        sub,
+        email,
+        name: String(payload.name || payload.given_name || email.split("@")[0]).trim().slice(0, 120),
+        picture: String(payload.picture || "").trim(),
+    };
+}
+
+// SIGN IN / SIGN UP WITH GOOGLE (ID Token verification)
+export const signInWithGoogle = async (req, res, next) => {
+    try {
+        const verified = await verifyGoogleIdToken(req.body?.credential);
+        if (verified.error) {
+            return res.status(verified.status).json({ success: false, message: verified.error });
+        }
+
+        const rememberMe = Boolean(req.body?.rememberMe);
+        const { sub: googleId, email, name: googleName, picture: googlePicture } = verified;
+
+        // 1. Check by linked googleId first (supports connecting a different Gmail in Settings)
+        let user = await User.findOne({ googleId }).select("+googleId");
+        let isNewUser = false;
+
+        // 2. Fallback to matching primary email (auto-links Google to existing account)
+        if (!user) {
+            user = await User.findByEmail(email);
+            if (user) {
+                if (!user.isActive) {
+                    return res.status(403).json({
+                        success: false,
+                        message: "This account is inactive. Please contact support.",
+                    });
+                }
+                user.googleId = googleId;
+                user.googleEmail = email;
+                if (!user.profilePhoto && googlePicture) {
+                    user.profilePhoto = googlePicture;
+                }
+                await user.save();
+            }
+        }
+
+        if (user) {
+            if (!user.isActive) {
+                return res.status(403).json({
+                    success: false,
+                    message: "This account is inactive. Please contact support.",
+                });
+            }
+            if (!user.profilePhoto && googlePicture) {
+                user.profilePhoto = googlePicture;
+                await user.save();
+            }
+        } else {
+            const randomPassword = randomBytes(32).toString("base64url");
+            const hashedPassword = await bcrypt.hash(randomPassword, 12);
+            user = await User.create({
+                name: googleName,
+                email,
+                googleId,
+                googleEmail: email,
+                profilePhoto: googlePicture,
+                password: hashedPassword,
+                role: "user",
+                accountType: "standard",
+                isActive: true,
+                legalConsentAcceptedAt: new Date(),
+            });
+            isNewUser = true;
+        }
+
+        const sessionData = await createSignInSession(user, res, rememberMe);
+        return res.status(isNewUser ? 201 : 200).json({
+            success: true,
+            message: isNewUser ? "Account created with Google." : "Signed in with Google.",
+            data: sessionData,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 // SIGN OUT
 export const signOut = async (req, res, next) => {
     try {

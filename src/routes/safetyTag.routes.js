@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { checkSafetyTagSlugAvailability, getSafetyTagDashboard, getSafetyTagInsights, placeSafetyTagOrder, saveSafetyTagSetup, uploadSafetyTagCoverPhoto, uploadSafetyTagPhoto } from "../controllers/safetyTag.controller.js";
+import { deleteSafetyTagAlert, listSafetyTagAlerts, markSafetyTagAlertRead } from "../controllers/safetyTagAlert.controller.js";
 import { receiveSafetyTagPhotoUpload } from "../middlewares/logoUpload.middleware.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { availabilityCheckLimiter, uploadLimiter } from "../middlewares/rateLimit.middleware.js";
@@ -9,6 +10,9 @@ router.use(authenticate);
 router.get("/:tagType/dashboard", getSafetyTagDashboard);
 router.get("/:tagType/slug-availability", availabilityCheckLimiter, checkSafetyTagSlugAvailability);
 router.get("/:tagType/insights", getSafetyTagInsights);
+router.get("/:tagType/alerts", listSafetyTagAlerts);
+router.patch("/:tagType/alerts/:alertId/read", markSafetyTagAlertRead);
+router.delete("/:tagType/alerts/:alertId", deleteSafetyTagAlert);
 router.put("/:tagType/profile", saveSafetyTagSetup);
 router.post("/:tagType/photo", uploadLimiter, receiveSafetyTagPhotoUpload, uploadSafetyTagPhoto);
 router.post("/:tagType/cover", uploadLimiter, receiveSafetyTagPhotoUpload, uploadSafetyTagCoverPhoto);

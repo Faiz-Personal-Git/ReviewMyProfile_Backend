@@ -7,6 +7,14 @@ const businessTeamMemberSchema = new mongoose.Schema({
     profileId: { type: mongoose.Schema.Types.ObjectId, ref: "DigitalProfile", default: null },
     status: { type: String, enum: ["pending_payment", "active", "suspended"], default: "pending_payment" },
     designation: { type: String, default: "", trim: true, maxlength: 120 },
+    role: { type: String, enum: ["admin", "manager", "member"], default: "member" },
+    department: { type: String, default: "", trim: true, maxlength: 80 },
+    permissions: {
+        canEditDesign: { type: Boolean, default: null },
+        canEditBio: { type: Boolean, default: null },
+        canEditContact: { type: Boolean, default: null },
+        canEditLinks: { type: Boolean, default: null },
+    },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }
 }, { timestamps: true });
 

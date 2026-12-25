@@ -746,6 +746,59 @@ export async function getDigitalProfileDashboard(req, res, next) {
     } catch (error) { next(error); }
 }
 
+export async function createScannedDigitalProfileLead(req, res, next) {
+    try {
+        const context = await loadOwnedContext(req, res);
+        if (!context) return;
+
+        const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+        const phone = typeof req.body?.phone === "string" ? req.body.phone.replace(/[^\d]/g, "") : "";
+        const phoneCountryCode = `+${String(req.body?.phoneCountryCode || "+91").replace(/\D/g, "") || "91"}`;
+        const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+        const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+
+        if (!name || name.length < 2) {
+            return res.status(400).json({ success: false, message: "Enter a contact name." });
+        }
+        if (!phone && !email) {
+            return res.status(400).json({ success: false, message: "Enter at least a phone number or email address." });
+        }
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address." });
+        }
+
+        const lead = await DigitalProfileLead.create({
+            profileId: context.profile._id,
+            userId: context.user._id,
+            name: name.slice(0, 120),
+            phone: phone.slice(0, 30),
+            phoneCountryCode: phoneCountryCode.slice(0, 5),
+            email: email.slice(0, 254),
+            message: (message || "Added via Paper Card Scanner (OCR)").slice(0, 2000),
+            leadType: 2,
+            country: getCountry(req)
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: "Scanned contact saved to Leads.",
+            data: {
+                lead: {
+                    _id: lead._id,
+                    name: lead.name,
+                    phone: lead.phone,
+                    phoneCountryCode: lead.phoneCountryCode,
+                    email: lead.email,
+                    message: lead.message,
+                    leadType: lead.leadType,
+                    country: lead.country,
+                    createdAt: lead.createdAt
+                }
+            }
+        });
+    } catch (error) { next(error); }
+}
+
 export async function getDigitalProfileLeads(req, res, next) {
     try {
         const context = await loadOwnedContext(req, res);
@@ -760,7 +813,7 @@ export async function getDigitalProfileLeads(req, res, next) {
                 .sort({ createdAt: -1, _id: -1 })
                 .skip((page - 1) * limit)
                 .limit(limit)
-                .select("name phone email message leadType country createdAt"),
+                .select("name phone phoneCountryCode email message leadType country createdAt"),
             DigitalProfileLead.countDocuments(filter)
         ]);
 
@@ -1403,15 +1456,17 @@ export async function createBusinessTeamMember(req, res, next) {
         if (owner?.accountType !== "business_owner") return res.status(403).json({ success: false, message: "Only the business owner can create team accounts." });
         const ownerOrder = await getOwnedProductOrder(req.user.id, "business-profile");
         if (!ownerOrder) return res.status(403).json({ success: false, message: "An active Business Profile subscription is required." });
-        const { name, email, password, designation = "" } = req.body || {};
+        const { name, email, password, designation = "", role = "member", department = "" } = req.body || {};
         if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return res.status(400).json({ success: false, message: "Enter the employee’s name and a valid email address." });
         if (typeof password !== "string" || password.length < 10) return res.status(400).json({ success: false, message: "Set an initial password with at least 10 characters. The employee can change it after signing in." });
         const normalizedEmail = email.trim().toLowerCase();
         if (await User.existsByEmail(normalizedEmail)) return res.status(409).json({ success: false, message: "An account with this email already exists." });
+        const safeRole = ["admin", "manager", "member"].includes(role) ? role : "member";
+        const safeDept = String(department || "").trim().slice(0, 80);
         const company = await ensureCompany(await User.findById(req.user.id).select("name accountType"), ownerOrder);
         const employee = await User.create({ name: name.trim(), email: normalizedEmail, password: await bcrypt.hash(password, 12), accountType: "business_employee", parentBusinessOwnerId: req.user.id, isActive: false });
-        const member = await BusinessTeamMember.create({ ownerUserId: req.user.id, employeeUserId: employee._id, companyId: company._id, designation: String(designation).trim().slice(0, 120), createdBy: req.user.id, status: "pending_payment" });
-        return res.status(201).json({ success: true, message: "Employee login created. Start their ₹99/month profile subscription to activate dashboard access.", data: { id: member._id, employee: { id: employee._id, name: employee.name, email: employee.email }, status: member.status } });
+        const member = await BusinessTeamMember.create({ ownerUserId: req.user.id, employeeUserId: employee._id, companyId: company._id, designation: String(designation).trim().slice(0, 120), role: safeRole, department: safeDept, createdBy: req.user.id, status: "pending_payment" });
+        return res.status(201).json({ success: true, message: "Employee login created. Start their ₹99/month profile subscription to activate dashboard access.", data: { id: member._id, employee: { id: employee._id, name: employee.name, email: employee.email }, role: member.role, department: member.department, status: member.status } });
     } catch (error) {
         if (error.code === 11000) return res.status(409).json({ success: false, message: "An account or team entry with this email already exists." });
         next(error);
@@ -1440,7 +1495,7 @@ export async function updateBusinessTeamMember(req, res, next) {
         const employee = await User.findById(member.employeeUserId).select("+password");
         if (!employee) return res.status(404).json({ success: false, message: "Employee account not found." });
 
-        const { name, email, designation, password } = req.body || {};
+        const { name, email, designation, role, department, permissions, password } = req.body || {};
 
         if (name !== undefined) {
             if (typeof name !== "string" || !name.trim()) {
@@ -1469,8 +1524,38 @@ export async function updateBusinessTeamMember(req, res, next) {
             employee.password = await bcrypt.hash(password, 12);
         }
 
+        let memberChanged = false;
         if (designation !== undefined) {
             member.designation = String(designation || "").trim().slice(0, 120);
+            memberChanged = true;
+        }
+        if (role !== undefined && ["admin", "manager", "member"].includes(role)) {
+            member.role = role;
+            memberChanged = true;
+        }
+        if (department !== undefined) {
+            member.department = String(department || "").trim().slice(0, 80);
+            memberChanged = true;
+        }
+        if (permissions && typeof permissions === "object") {
+            const permKeys = ["canEditDesign", "canEditBio", "canEditContact", "canEditLinks"];
+            const nextPerm = {
+                canEditDesign: member.permissions?.canEditDesign ?? null,
+                canEditBio: member.permissions?.canEditBio ?? null,
+                canEditContact: member.permissions?.canEditContact ?? null,
+                canEditLinks: member.permissions?.canEditLinks ?? null,
+            };
+            for (const key of permKeys) {
+                if (key in permissions) {
+                    const val = permissions[key];
+                    nextPerm[key] = typeof val === "boolean" ? val : null;
+                }
+            }
+            member.permissions = nextPerm;
+            member.markModified("permissions");
+            memberChanged = true;
+        }
+        if (memberChanged) {
             await member.save();
         }
 
@@ -1482,6 +1567,9 @@ export async function updateBusinessTeamMember(req, res, next) {
             data: {
                 id: member._id,
                 designation: member.designation,
+                role: member.role || "member",
+                department: member.department || "",
+                permissions: member.permissions || {},
                 employee: { id: employee._id, name: employee.name, email: employee.email },
             },
         });
@@ -1636,6 +1724,24 @@ export async function updateBusinessTeamSettings(req, res, next) {
         if (typeof req.body?.leaverRedirectEnabled === "boolean") {
             company.leaverRedirectEnabled = req.body.leaverRedirectEnabled;
         }
+        if (req.body?.defaultMemberPermissions && typeof req.body.defaultMemberPermissions === "object") {
+            const incoming = req.body.defaultMemberPermissions;
+            const prev = company.defaultMemberPermissions || {};
+            company.defaultMemberPermissions = {
+                canEditDesign: typeof incoming.canEditDesign === "boolean" ? incoming.canEditDesign : prev.canEditDesign !== false,
+                canEditBio: typeof incoming.canEditBio === "boolean" ? incoming.canEditBio : prev.canEditBio !== false,
+                canEditContact: typeof incoming.canEditContact === "boolean" ? incoming.canEditContact : prev.canEditContact !== false,
+                canEditLinks: typeof incoming.canEditLinks === "boolean" ? incoming.canEditLinks : prev.canEditLinks !== false,
+            };
+            if (company.defaultMemberPermissions.canEditDesign === false && !company.themeLocked) {
+                company.themeLocked = true;
+                if (profile) {
+                    company.lockedDesign = extractLockedDesign(profile.data || {}, profile.theme);
+                    company.markModified("lockedDesign");
+                }
+            }
+            company.markModified("defaultMemberPermissions");
+        }
         await company.save();
 
         return res.status(200).json({
@@ -1645,6 +1751,12 @@ export async function updateBusinessTeamSettings(req, res, next) {
                 themeLocked: Boolean(company.themeLocked),
                 leaverRedirectEnabled: company.leaverRedirectEnabled !== false,
                 lockedDesign: company.lockedDesign || null,
+                defaultMemberPermissions: {
+                    canEditDesign: company.defaultMemberPermissions?.canEditDesign !== false && !company.themeLocked,
+                    canEditBio: company.defaultMemberPermissions?.canEditBio !== false,
+                    canEditContact: company.defaultMemberPermissions?.canEditContact !== false,
+                    canEditLinks: company.defaultMemberPermissions?.canEditLinks !== false,
+                },
             },
         });
     } catch (error) {
@@ -1673,38 +1785,49 @@ export async function getBusinessTeamAnalytics(req, res, next) {
             .populate("profileId", "slug status")
             .lean();
 
-        const profileMeta = [];
+        const departmentFilter = String(req.query.department || "").trim().toLowerCase();
+
+        const profileMetaAll = [];
         if (ownerProfile?._id) {
-            profileMeta.push({
+            profileMetaAll.push({
                 profileId: String(ownerProfile._id),
                 userId: String(req.user.id),
                 name: owner.name || "Owner",
                 email: "",
                 designation: "Business Owner",
                 role: "owner",
+                department: "Leadership",
                 slug: ownerProfile.slug || "",
                 status: "active",
             });
         }
         for (const m of members) {
             if (m.profileId?._id) {
-                profileMeta.push({
+                profileMetaAll.push({
                     profileId: String(m.profileId._id),
                     userId: String(m.employeeUserId?._id || ""),
                     name: m.employeeUserId?.name || "Team member",
                     email: m.employeeUserId?.email || "",
                     designation: m.designation || "Team member",
-                    role: "employee",
+                    role: m.role || "member",
+                    department: String(m.department || "").trim() || "General",
                     slug: m.profileId.slug || "",
                     status: m.status || "active",
                 });
             }
         }
 
-        const profileObjIds = profileMeta.map((p) => new mongoose.Types.ObjectId(p.profileId));
-        const matchBase = { profileId: { $in: profileObjIds }, createdAt: { $gte: startDate } };
+        const departments = Array.from(new Set(profileMetaAll.map((p) => p.department).filter(Boolean))).sort();
+        const profileMeta = departmentFilter
+            ? profileMetaAll.filter((p) => p.department.toLowerCase() === departmentFilter)
+            : profileMetaAll;
 
-        const [scansByProfile, eventsByProfile, dailyScans, dailyEvents, uniqueVisitorsList] =
+        const profileObjIds = profileMeta.map((p) => new mongoose.Types.ObjectId(p.profileId));
+        const allProfileObjIds = profileMetaAll.map((p) => new mongoose.Types.ObjectId(p.profileId));
+        const matchBase = { profileId: { $in: profileObjIds }, createdAt: { $gte: startDate } };
+        const matchAllBase = { profileId: { $in: allProfileObjIds }, createdAt: { $gte: startDate } };
+
+        const [scansByProfile, eventsByProfile, dailyScans, dailyEvents, uniqueVisitorsList, leadsByStatus, allScansByProfile] =
             profileObjIds.length
                 ? await Promise.all([
                       DigitalProfileScan.aggregate([
@@ -1738,10 +1861,24 @@ export async function getBusinessTeamAnalytics(req, res, next) {
                           },
                       ]),
                       DigitalProfileScan.distinct("sessionId", { ...matchBase, sessionId: { $ne: "" } }),
+                      DigitalProfileLead.aggregate([
+                          { $match: matchBase },
+                          { $group: { _id: "$status", count: { $sum: 1 } } },
+                      ]),
+                      DigitalProfileScan.aggregate([
+                          { $match: matchAllBase },
+                          { $group: { _id: "$profileId", views: { $sum: 1 } } },
+                      ]),
                   ])
-                : [[], [], [], [], []];
+                : [[], [], [], [], [], [], []];
 
         const viewsMap = new Map(scansByProfile.map((r) => [String(r._id), Number(r.views || 0)]));
+        const allViewsMap = new Map(allScansByProfile.map((r) => [String(r._id), Number(r.views || 0)]));
+        const pipeline = { new: 0, contacted: 0, won: 0, lost: 0 };
+        for (const r of leadsByStatus) {
+            const k = ["new", "contacted", "won", "lost"].includes(r._id) ? r._id : "new";
+            pipeline[k] += Number(r.count || 0);
+        }
         const eventMap = new Map();
         for (const r of eventsByProfile) {
             const pid = String(r._id.profileId);
@@ -1800,16 +1937,33 @@ export async function getBusinessTeamAnalytics(req, res, next) {
         const pendingSeats = members.filter((m) => m.status === "pending_payment").length;
         const suspendedSeats = members.filter((m) => m.status === "suspended").length;
 
+        const deptBucketMap = new Map();
+        for (const p of profileMetaAll) {
+            const dName = p.department || "General";
+            if (!deptBucketMap.has(dName)) {
+                deptBucketMap.set(dName, { department: dName, members: 0, views: 0 });
+            }
+            const b = deptBucketMap.get(dName);
+            b.members += 1;
+            b.views += allViewsMap.get(p.profileId) || 0;
+        }
+        const departmentBreakdown = Array.from(deptBucketMap.values()).sort((a, b) => b.views - a.views);
+
         return res.status(200).json({
             success: true,
             data: {
                 days,
+                department: departmentFilter || "",
+                departments,
+                departmentBreakdown,
+                pipeline,
                 totals: {
                     views: totalViews,
                     uniqueVisitors: uniqueVisitorsList.length,
                     clicks: totalClicks,
                     saves: totalSaves,
                     leads: totalLeads,
+                    wonLeads: pipeline.won,
                     conversionRate: totalViews > 0 ? Math.round((totalLeads / totalViews) * 1000) / 10 : 0,
                     activeSeats,
                     pendingSeats,
@@ -1960,8 +2114,125 @@ export async function captureDigitalProfileLead(req, res, next) {
         if (!captcha.configured) return res.status(503).json({ success: false, message: "Human verification is not configured on this server." });
         if (captcha.unavailable) return res.status(503).json({ success: false, message: "Human verification is temporarily unavailable. Please try again." });
         if (!captcha.success) return res.status(400).json({ success: false, message: "Please complete the human verification check and try again." });
-        await DigitalProfileLead.create({ profileId: profile._id, userId: profile.userId, name: name.slice(0, 120), phone: phone.slice(0, 30), phoneCountryCode, email: email.slice(0, 254), message: message.slice(0, 2000), leadType: 1, country: getCountry(req) });
+        const eventTag = typeof req.body?.eventTag === "string"
+            ? req.body.eventTag.trim().toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 80)
+            : "";
+        await DigitalProfileLead.create({ profileId: profile._id, userId: profile.userId, companyId: profile.companyId || null, eventTag, name: name.slice(0, 120), phone: phone.slice(0, 30), phoneCountryCode, email: email.slice(0, 254), message: message.slice(0, 2000), leadType: 1, country: getCountry(req) });
         await DigitalProfileEvent.create({ profileId: profile._id, userId: profile.userId, eventType: "lead", country: getCountry(req), city: getCity(req) });
         return res.status(201).json({ success: true, message: "Thanks — your message has been sent." });
+    } catch (error) { next(error); }
+}
+
+export async function submitBrandCollabEnquiry(req, res, next) {
+    try {
+        if (isHoneypotTriggered(req.body)) {
+            return res.status(201).json({ success: true, message: "Collab enquiry sent!" });
+        }
+        const { profile, ended } = await getAvailablePublicProfile(req.params.slug);
+        if (ended) return res.status(410).json({ success: false, message: "This profile is no longer active." });
+        if (!profile) return res.status(404).json({ success: false, message: "This profile is unavailable." });
+
+        const brandName = String(req.body?.brandName || "").trim();
+        const contactName = String(req.body?.contactName || "").trim();
+        const email = String(req.body?.email || "").trim().toLowerCase();
+        const phone = String(req.body?.phone || "").replace(/\D/g, "");
+        const packageName = String(req.body?.packageName || "").trim();
+        const budget = String(req.body?.budget || "").trim();
+        const brief = String(req.body?.brief || "").trim();
+
+        if (!brandName || (!email && !phone)) {
+            return res.status(400).json({
+                success: false,
+                message: "Enter your brand name and either an email or phone number.",
+            });
+        }
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address." });
+        }
+
+        const displayName = contactName ? `${contactName} (${brandName})` : brandName;
+        const messageParts = [
+            packageName ? `Package: ${packageName}` : "",
+            budget ? `Budget: ${budget}` : "",
+            brief ? `Brief: ${brief}` : "",
+        ].filter(Boolean);
+
+        await DigitalProfileLead.create({
+            profileId: profile._id,
+            userId: profile.userId,
+            companyId: profile.companyId || null,
+            name: displayName.slice(0, 120),
+            phone: phone.slice(0, 30),
+            phoneCountryCode: "+91",
+            email: email.slice(0, 254),
+            message: (messageParts.join(" | ") || "Brand collaboration enquiry").slice(0, 2000),
+            leadType: 3,
+            country: getCountry(req),
+        });
+        await DigitalProfileEvent.create({
+            profileId: profile._id,
+            userId: profile.userId,
+            eventType: "lead",
+            eventKey: `collab:${brandName}`.slice(0, 160),
+            country: getCountry(req),
+            city: getCity(req),
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: "Collab enquiry sent! The creator will get back to you shortly.",
+        });
+    } catch (error) { next(error); }
+}
+
+export async function exchangeDigitalProfileContact(req, res, next) {
+    try {
+        if (isHoneypotTriggered(req.body)) {
+            return res.status(201).json({ success: true, message: "Contact shared!" });
+        }
+        const { profile, ended } = await getAvailablePublicProfile(req.params.slug);
+        if (ended) return res.status(410).json({ success: false, message: "This profile is no longer active." });
+        if (!profile) return res.status(404).json({ success: false, message: "This profile is unavailable." });
+
+        const name = String(req.body?.name || "").trim();
+        const phone = String(req.body?.phone || "").replace(/\D/g, "");
+        const email = String(req.body?.email || "").trim().toLowerCase();
+        const note = String(req.body?.note || "").trim();
+
+        if (!name || (!phone && !email)) {
+            return res.status(400).json({
+                success: false,
+                message: "Enter your name and either a phone number or email.",
+            });
+        }
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address." });
+        }
+
+        await DigitalProfileLead.create({
+            profileId: profile._id,
+            userId: profile.userId,
+            companyId: profile.companyId || null,
+            name: name.slice(0, 120),
+            phone: phone.slice(0, 30),
+            phoneCountryCode: "+91",
+            email: email.slice(0, 254),
+            message: (note || "Shared contact via Exchange Contact").slice(0, 2000),
+            leadType: 4,
+            country: getCountry(req),
+        });
+        await DigitalProfileEvent.create({
+            profileId: profile._id,
+            userId: profile.userId,
+            eventType: "lead",
+            eventKey: "exchange_contact",
+            country: getCountry(req),
+            city: getCity(req),
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: "Thanks! Your contact details have been shared.",
+        });
     } catch (error) { next(error); }
 }

@@ -13,7 +13,7 @@ import { authenticate } from "../middlewares/auth.middleware.js";
 import { authorizeAdmin } from "../middlewares/role.middleware.js";
 import { receiveProfilePhotoUpload } from "../middlewares/logoUpload.middleware.js";
 import { passwordChangeLimiter, signUpLimiter, uploadLimiter } from "../middlewares/rateLimit.middleware.js";
-import { changeMyPassword, disableMyTwoFactor, enableMyTwoFactor, getMyProfile, regenerateMyRecoveryCodes, startMyTwoFactorSetup, updateMyProfile, uploadMyProfilePhoto } from "../controllers/profile.controller.js";
+import { changeMyPassword, disableMyTwoFactor, enableMyTwoFactor, getMyProfile, linkMyGoogleAccount, regenerateMyRecoveryCodes, startMyTwoFactorSetup, unlinkMyGoogleAccount, updateMyProfile, uploadMyProfilePhoto } from "../controllers/profile.controller.js";
 import { getMyCardOrders, getMyDashboards } from "../controllers/accountDashboard.controller.js";
 import { getMyShippingAddress, saveMyShippingAddress } from "../controllers/shippingAddress.controller.js";
 
@@ -31,6 +31,8 @@ router.post("/profile/two-factor/enable", authenticate, passwordChangeLimiter, e
 router.post("/profile/two-factor/disable", authenticate, passwordChangeLimiter, disableMyTwoFactor);
 router.post("/profile/two-factor/recovery-codes/regenerate", authenticate, passwordChangeLimiter, regenerateMyRecoveryCodes);
 router.post("/profile/photo", authenticate, uploadLimiter, receiveProfilePhotoUpload, uploadMyProfilePhoto);
+router.post("/profile/google/link", authenticate, passwordChangeLimiter, linkMyGoogleAccount);
+router.delete("/profile/google/unlink", authenticate, passwordChangeLimiter, unlinkMyGoogleAccount);
 router.get("/dashboards", authenticate, getMyDashboards);
 router.get("/card-orders", authenticate, getMyCardOrders);
 router.get("/shipping-address", authenticate, getMyShippingAddress);

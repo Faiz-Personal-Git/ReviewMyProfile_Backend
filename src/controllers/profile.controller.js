@@ -11,6 +11,7 @@ import { decryptContactString, encryptContactString, normalizePhoneNumber } from
 import { configuration } from "../config/configuration.js";
 import { sendEmail } from "../services/email.service.js";
 import { createTotpUri, encodeBase32, generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, verifyTotpCode } from "../utils/totp.js";
+import { verifyGoogleIdToken } from "./auth.controller.js";
 
 const profileDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../uploads/profiles");
 
@@ -27,6 +28,8 @@ function profileData(user) {
         parentBusinessOwnerId: user.parentBusinessOwnerId,
         twoFactorEnabled: user.twoFactorEnabled === true,
         twoFactorRecoveryCodesRemaining: Array.isArray(user.twoFactorRecoveryCodeHashes) ? user.twoFactorRecoveryCodeHashes.length : 0,
+        googleConnected: Boolean(user.googleId || user.googleEmail),
+        googleEmail: user.googleEmail || "",
         updatedAt: user.updatedAt,
     };
 }
@@ -58,7 +61,7 @@ async function removeStoredPhoto(photoPath) {
 
 export async function getMyProfile(req, res, next) {
     try {
-        const user = await User.findById(req.user.id).select("name email phone phoneCountryCode profilePhoto role accountType parentBusinessOwnerId twoFactorEnabled +twoFactorRecoveryCodeHashes updatedAt");
+        const user = await User.findById(req.user.id).select("name email phone phoneCountryCode profilePhoto role accountType parentBusinessOwnerId twoFactorEnabled +twoFactorRecoveryCodeHashes +googleId googleEmail updatedAt");
         if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
         return res.status(200).json({ success: true, data: profileData(user) });
     } catch (error) {
@@ -301,6 +304,71 @@ export async function uploadMyProfilePhoto(req, res, next) {
             error.statusCode = 400;
             error.message = "This image could not be processed. Choose a valid JPG, PNG, or WebP file.";
         }
+        next(error);
+    }
+}
+export async function linkMyGoogleAccount(req, res, next) {
+    try {
+        const verified = await verifyGoogleIdToken(req.body?.credential);
+        if (verified.error) {
+            return res.status(verified.status).json({ success: false, message: verified.error });
+        }
+
+        const { sub: googleId, email: googleEmail } = verified;
+        const user = await User.findById(req.user.id).select("+googleId +twoFactorRecoveryCodeHashes");
+        if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
+
+        const existingByGoogleId = await User.findOne({ googleId, _id: { $ne: user._id } }).select("_id");
+        if (existingByGoogleId) {
+            return res.status(409).json({
+                success: false,
+                message: "This Google account is already linked to another Blinq account.",
+            });
+        }
+
+        const existingByEmail = await User.findByEmail(googleEmail);
+        if (existingByEmail && String(existingByEmail._id) !== String(user._id)) {
+            return res.status(409).json({
+                success: false,
+                message: "This Gmail address belongs to another Blinq account.",
+            });
+        }
+
+        user.googleId = googleId;
+        user.googleEmail = googleEmail;
+        await user.save();
+
+        return res.status(200).json({
+            success: true,
+            message: `Google account (${googleEmail}) connected.`,
+            data: profileData(user),
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(409).json({
+                success: false,
+                message: "This Google account is already linked to another Blinq account.",
+            });
+        }
+        next(error);
+    }
+}
+
+export async function unlinkMyGoogleAccount(req, res, next) {
+    try {
+        const user = await User.findById(req.user.id).select("+googleId +twoFactorRecoveryCodeHashes");
+        if (!user) return res.status(404).json({ success: false, message: "Account was not found." });
+
+        user.set("googleId", undefined);
+        user.googleEmail = "";
+        await user.save();
+
+        return res.status(200).json({
+            success: true,
+            message: "Google account disconnected.",
+            data: profileData(user),
+        });
+    } catch (error) {
         next(error);
     }
 }

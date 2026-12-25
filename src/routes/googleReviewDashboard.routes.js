@@ -10,6 +10,7 @@ import {
     listGoogleReviewFeedback,
     updateGoogleReviewFeedback,
 } from "../controllers/googleReviewInsights.controller.js";
+import { generateOwnerReplySuggestion } from "../controllers/reviewAssistant.controller.js";
 import { cancelGoogleReviewSubscription } from "../controllers/payment.controller.js";
 import {
     getGoogleReviewDashboard,
@@ -28,6 +29,7 @@ router.post("/logo", uploadLimiter, receiveLogoUpload, uploadBusinessLogo);
 router.get("/insights", getGoogleReviewInsights);
 router.get("/reviews", listGoogleReviewFeedback);
 router.post("/reviews", createManualGoogleReviewFeedback);
+router.post("/reviews/suggest-reply", generateOwnerReplySuggestion);
 router.patch("/reviews/:id", updateGoogleReviewFeedback);
 router.get("/plan", getGoogleReviewPlanHistory);
 router.post("/plan/cancel", cancelGoogleReviewSubscription);

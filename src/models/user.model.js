@@ -184,6 +184,20 @@ const userSchema = new mongoose.Schema(
             default: true
         },
 
+        googleId: {
+            type: String,
+            default: undefined,
+            select: false,
+            trim: true
+        },
+
+        googleEmail: {
+            type: String,
+            default: "",
+            trim: true,
+            lowercase: true
+        },
+
         manualSegment: {
             type: String,
             enum: ["", "VIP", "Returning", "Wholesale", "At risk"],
@@ -197,6 +211,7 @@ const userSchema = new mongoose.Schema(
 
 userSchema.index({ emailLookup: 1 }, { unique: true, sparse: true });
 userSchema.index({ phoneLookup: 1 }, { unique: true, sparse: true });
+userSchema.index({ googleId: 1 }, { unique: true, sparse: true });
 protectContactData(userSchema);
 
 userSchema.pre("save", function setEmailLookup() {
@@ -210,9 +225,13 @@ userSchema.pre("save", function setEmailLookup() {
     }
     if (this.isNew || this.isModified("phone") || this.isModified("phoneCountryCode")) {
         const phone = String(this.phone || "").trim();
-        const fullPhone = phone.startsWith("+") ? phone : `${this.phoneCountryCode || "+91"}${phone}`;
-        if (normalizePhoneNumber(fullPhone)) this.phoneLookup = phoneLookupHash(fullPhone);
-        else this.set("phoneLookup", undefined);
+        if (phone) {
+            const fullPhone = phone.startsWith("+") ? phone : `${this.phoneCountryCode || "+91"}${phone}`;
+            if (normalizePhoneNumber(fullPhone)) this.phoneLookup = phoneLookupHash(fullPhone);
+            else this.set("phoneLookup", undefined);
+        } else {
+            this.set("phoneLookup", undefined);
+        }
     }
 });
 

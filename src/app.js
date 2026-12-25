@@ -8,6 +8,7 @@ import morgan from "morgan";
 import mongoSanitize from "express-mongo-sanitize";
 
 import * as routes from "./routes/index.js";
+import instagramIntegrationRoutes from "./routes/instagramIntegration.routes.js";
 import { errorHandler, notFound } from "./middlewares/error.middleware.js";
 import { globalLimiter } from "./middlewares/rateLimit.middleware.js";
 import { blockSuspiciousProbes, preventParameterPollution } from "./middlewares/security.middleware.js";
@@ -65,7 +66,7 @@ app.use(cors({
 
 
 // REQUEST PARSERS (tightened payload limit to reduce DoS risk)
-const jsonBodyLimit = process.env.JSON_BODY_LIMIT?.trim() || "512kb";
+const jsonBodyLimit = process.env.JSON_BODY_LIMIT?.trim() || "4mb";
 app.use(express.json({
     limit: jsonBodyLimit,
     verify: (req, res, buffer) => {
@@ -132,6 +133,33 @@ app.get("/health", (req, res) => {
     });
 });
 
+// Lightweight Privacy Policy page (used by Meta OAuth App Review / Live mode check)
+app.get("/privacy", (req, res) => {
+    res.status(200).type("html").send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Blinq — Privacy Policy</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; color: #1e1d1a; line-height: 1.6; }
+    h1 { font-size: 28px; margin-bottom: 8px; }
+    h2 { font-size: 18px; margin-top: 24px; }
+    p { color: #4b463d; }
+  </style>
+</head>
+<body>
+  <h1>Blinq Privacy Policy</h1>
+  <p>Last updated: December 2026</p>
+  <p>Blinq collects only the account information and connected social profile details you explicitly authorize (such as Instagram username, follower count, and recent public posts) to display on your digital profile and generate your Creator Media Kit.</p>
+  <h2>How we use your data</h2>
+  <p>Your connected social data is used solely inside your Blinq dashboard and public profile. We never sell your personal information to third parties.</p>
+  <h2>Disconnecting &amp; Data Deletion</h2>
+  <p>You can disconnect your Instagram or Google account at any time from your Blinq dashboard settings, which immediately removes stored tokens and synced profile data.</p>
+</body>
+</html>`);
+});
+
 
 // API ROUTES
 app.use("/api/v1/users", routes.userRoutes);
@@ -158,6 +186,12 @@ app.use("/api/v1/admin/users", routes.adminUserRoutes);
 app.use("/api/v1/coupons", routes.couponRoutes);
 app.use("/api/v1/notifications", routes.notificationRoutes);
 app.use("/api/v1/chat", routes.chatRoutes);
+app.use("/api/v1/activity", routes.siteActivityRoutes);
+app.use("/api/v1/admin/site-activity", routes.adminSiteActivityRoutes);
+app.use("/api/v1/promotions", routes.promotionRoutes);
+app.use("/api/v1/admin/promotions", routes.adminPromotionRoutes);
+app.use("/api/v1/admin/campaigns", routes.adminCampaignRoutes);
+app.use("/api/v1/integrations/instagram", instagramIntegrationRoutes);
 
 
 // ERROR HANDLING

@@ -11,6 +11,7 @@ import SafetyTagScan from "../models/safetyTagScan.model.js";
 import Shipment from "../models/shipment.model.js";
 import Subscription from "../models/subscription.model.js";
 import User from "../models/user.model.js";
+import { sendEmail } from "../services/email.service.js";
 import { getOwnedProductOrder } from "./googleReviewDashboard.controller.js";
 
 const tagTypes = {
@@ -323,7 +324,19 @@ export async function getPublicSafetyTag(req, res, next) {
         const order = await getOwnedProductOrder(tag.userId, tag.productSlug);
         if (!order || !order._id.equals(tag.orderId)) return res.status(410).json({ success: true, data: { state: "subscription_ended", type: tag.tagType } });
         const { deviceType, browser } = getScanInfo(req);
-        await SafetyTagScan.create({ tagId: tag._id, userId: tag.userId, productSlug: tag.productSlug, scanType: req.query.source === "nfc" ? "nfc" : "qr", sessionId: String(req.query.sessionId || "").slice(0, 100), deviceType, browser });
+        const scanType = req.query.source === "nfc" ? "nfc" : "qr";
+        await SafetyTagScan.create({ tagId: tag._id, userId: tag.userId, productSlug: tag.productSlug, scanType, sessionId: String(req.query.sessionId || "").slice(0, 100), deviceType, browser });
+
+        const ipCity = String(req.headers["cf-ipcity"] || req.headers["x-vercel-ip-city"] || "").trim();
+        const ipCountry = String(req.headers["cf-ipcountry"] || req.headers["x-vercel-ip-country"] || "").trim();
+        const approxLoc = [ipCity, ipCountry].filter(Boolean).join(", ");
+        User.findById(tag.userId).select("email").lean().then((owner) => {
+            if (!owner?.email) return;
+            const label = tagTypes[tag.tagType]?.name || "Safety Tag";
+            const subject = `Your ${label} was just ${scanType === "nfc" ? "tapped" : "scanned"}${approxLoc ? ` near ${approxLoc}` : ""}`;
+            const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:480px;margin:0 auto;padding:20px;border:1px solid #ece4d2;border-radius:12px;background:#fffdf8;color:#1e1d1a;"><h3 style="margin:0 0 6px;">${subject}</h3><p style="margin:0;color:#6b6559;font-size:13.5px;">Device: ${deviceType || "Unknown"} · Browser: ${browser || "Unknown"}${approxLoc ? ` · Approx location: ${approxLoc}` : ""}</p></div>`;
+            return sendEmail({ to: owner.email, subject, html });
+        }).catch(() => {});
         return res.status(200).json({ success: true, data: { state: "active", type: tag.tagType, typeName: tagTypes[tag.tagType].name, source: req.query.source === "nfc" ? "nfc" : "qr", tagCode: tag.tagCode, profilePhoto: tag.profilePhoto, coverPhoto: tag.coverPhoto || "", theme: tag.theme || "essential", themeColor: tag.themeColor || "#16834a", builderConfig: tag.builderConfig || null, profile: Object.fromEntries([...profileFields[tag.tagType], "profilePhoto", "coverPhoto"].map((field) => [field, tag[field]])) } });
     } catch (error) { next(error); }
 }

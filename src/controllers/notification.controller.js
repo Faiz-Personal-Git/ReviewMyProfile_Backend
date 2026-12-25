@@ -3,6 +3,7 @@ import DigitalProfileScan from "../models/digitalProfileScan.model.js";
 import DigitalProfileEvent from "../models/digitalProfileEvent.model.js";
 import DigitalProfileLead from "../models/digitalProfileLead.model.js";
 import SafetyTagScan from "../models/safetyTagScan.model.js";
+import SafetyTagAlert from "../models/safetyTagAlert.model.js";
 import SocialProfileClick from "../models/socialProfileClick.model.js";
 import Business from "../models/business.model.js";
 import Feedback from "../models/feedback.model.js";
@@ -12,6 +13,9 @@ import ContactLead from "../models/contactLead.model.js";
 import Payment from "../models/payment.model.js";
 import Order from "../models/order.model.js";
 import NewsletterSubscriber from "../models/newsletterSubscriber.model.js";
+import ChatConversation from "../models/chatConversation.model.js";
+import ChatMessage from "../models/chatMessage.model.js";
+import ProfileBooking from "../models/profileBooking.model.js";
 
 const MAX_READ_IDS = 500;
 const PER_SOURCE_LIMIT = 15;
@@ -59,7 +63,7 @@ function computeIsRead(id, createdAt, state) {
 async function buildAdminEvents() {
     const events = [];
 
-    const [users, leads, payments, orders, subscribers, feedbacks] = await Promise.all([
+    const [users, leads, payments, orders, subscribers, feedbacks, chatMessages] = await Promise.all([
         User.find({})
             .select("_id name email role createdAt")
             .sort({ createdAt: -1 })
@@ -91,8 +95,28 @@ async function buildAdminEvents() {
             .sort({ createdAt: -1 })
             .limit(10)
             .lean()
+            .catch(() => []),
+        ChatMessage.find({ senderRole: { $ne: "superadmin" }, isDeleted: { $ne: true } })
+            .select("_id senderName senderRole text attachments createdAt")
+            .sort({ createdAt: -1 })
+            .limit(PER_SOURCE_LIMIT)
+            .lean()
             .catch(() => [])
     ]);
+
+    for (const msg of chatMessages) {
+        const who = safeStr(msg.senderName, "User");
+        const attCount = Array.isArray(msg.attachments) ? msg.attachments.length : 0;
+        const preview = safeStr(msg.text) || (attCount > 0 ? `Sent ${attCount} attachment${attCount > 1 ? "s" : ""}` : "New message");
+        events.push({
+            id: `chat-msg:${msg._id}`,
+            type: "message",
+            title: "New chat message",
+            message: `${who}: ${preview.slice(0, 80)}`,
+            tone: "sky",
+            createdAt: msg.createdAt
+        });
+    }
 
     for (const u of users) {
         const who = safeStr(u.name) || safeStr(u.email, "New user");
@@ -335,6 +359,72 @@ async function buildUserEvents(userId) {
             message: text ? `${bizName}: ${text}` : `${bizName} received a ${fb.rating}/5 rating`,
             tone: fb.rating >= 4 ? "mint" : "butter",
             createdAt: fb.createdAt
+        });
+    }
+
+    const myConversations = await ChatConversation.find({ participants: userId })
+        .select("_id type")
+        .lean()
+        .catch(() => []);
+    if (myConversations.length > 0) {
+        const convIds = myConversations.map((c) => c._id);
+        const incomingMessages = await ChatMessage.find({
+            conversationId: { $in: convIds },
+            senderId: { $ne: userId },
+            isDeleted: { $ne: true }
+        })
+            .select("_id senderName senderRole text attachments createdAt")
+            .sort({ createdAt: -1 })
+            .limit(PER_SOURCE_LIMIT)
+            .lean()
+            .catch(() => []);
+        for (const msg of incomingMessages) {
+            const who = msg.senderRole === "superadmin" ? "Blinq Support" : safeStr(msg.senderName, "Team member");
+            const attCount = Array.isArray(msg.attachments) ? msg.attachments.length : 0;
+            const preview = safeStr(msg.text) || (attCount > 0 ? `Sent ${attCount} attachment${attCount > 1 ? "s" : ""}` : "New message");
+            events.push({
+                id: `chat-msg:${msg._id}`,
+                type: "message",
+                title: `New message from ${who}`,
+                message: preview.slice(0, 80),
+                tone: "sky",
+                createdAt: msg.createdAt
+            });
+        }
+    }
+
+    const bookings = await ProfileBooking.find({ ownerUserId: userId })
+        .select("_id visitorName date slot service status createdAt")
+        .sort({ createdAt: -1 })
+        .limit(PER_SOURCE_LIMIT)
+        .lean()
+        .catch(() => []);
+    for (const bk of bookings) {
+        events.push({
+            id: `dp-booking:${bk._id}`,
+            type: "lead",
+            title: `New booking: ${safeStr(bk.visitorName, "Visitor")}`,
+            message: `${bk.date} at ${bk.slot}${bk.service ? ` · ${safeStr(bk.service)}` : ""}`,
+            tone: "mint",
+            createdAt: bk.createdAt
+        });
+    }
+
+    const safetyAlerts = await SafetyTagAlert.find({ ownerUserId: userId })
+        .select("_id productSlug alertType senderName message approxLocation createdAt")
+        .sort({ createdAt: -1 })
+        .limit(PER_SOURCE_LIMIT)
+        .lean()
+        .catch(() => []);
+    for (const sa of safetyAlerts) {
+        const label = SAFETY_TAG_LABELS[sa.productSlug] || "Safety Tag";
+        events.push({
+            id: `safety-alert:${sa._id}`,
+            type: "scan",
+            title: sa.alertType === "location_ping" ? `Location ping · ${label}` : `Relay alert · ${label}`,
+            message: `${safeStr(sa.senderName, "Finder")}: ${safeStr(sa.message || sa.approxLocation)}`.slice(0, 80),
+            tone: "peach",
+            createdAt: sa.createdAt
         });
     }
 

@@ -35,6 +35,12 @@ const companyProfileSchema = new mongoose.Schema({
     theme: { type: String, default: "clean" },
     themeLocked: { type: Boolean, default: false },
     lockedDesign: { type: mongoose.Schema.Types.Mixed, default: null },
+    defaultMemberPermissions: {
+        canEditDesign: { type: Boolean, default: true },
+        canEditBio: { type: Boolean, default: true },
+        canEditContact: { type: Boolean, default: true },
+        canEditLinks: { type: Boolean, default: true },
+    },
     leaverRedirectEnabled: { type: Boolean, default: true },
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
